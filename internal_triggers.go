@@ -50,7 +50,7 @@ var joinChannels = Trigger{
 // Get bot's prefix by catching its own join
 var getPrefix = Trigger{
 	Condition: func(bot *Bot, m *Message) bool {
-		return m.Command == "JOIN" && m.Name == bot.getNick()
+		return m.Command == "JOIN" && m.Prefix != nil && m.Name == bot.getNick()
 	},
 	Action: func(bot *Bot, m *Message) {
 		bot.prefixMu.Lock()

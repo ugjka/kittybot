@@ -228,9 +228,12 @@ func (bot *Bot) handleIncomingMessages() {
 		if bot.StripColors {
 			raw = stripReg.ReplaceAllString(raw, "")
 		}
-		msg := parseMessage(raw)
-
 		bot.Debug(fmt.Sprintf("[incoming]-[%s]", bot.Host), "raw", scan.Text())
+		msg := parseMessage(raw)
+		if msg == nil {
+			// blank or malformed line, nothing to dispatch
+			continue
+		}
 		go func() {
 			for _, h := range bot.handlers {
 				go h.Handle(bot, msg)
@@ -488,8 +491,19 @@ type Message struct {
 // parseMessage takes a string and attempts to create a Message struct.
 // Returns nil if the Message is invalid.
 func parseMessage(raw string) (m *Message) {
+	// ircmsg.ParseMessage panics on some malformed lines (e.g. "@a "),
+	// one bad line from the server must not take the whole bot down
+	defer func() {
+		if recover() != nil {
+			m = nil
+		}
+	}()
+	msg := ircmsg.ParseMessage(raw)
+	if msg == nil {
+		return nil
+	}
 	m = new(Message)
-	m.Message = ircmsg.ParseMessage(raw)
+	m.Message = msg
 	m.Content = m.Trailing()
 
 	if len(m.Params) > 0 {
