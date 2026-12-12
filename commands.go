@@ -6,10 +6,18 @@ import (
 	"unicode/utf8"
 )
 
-// Action sends an action to 'who' (user or channel)
+// Action sends an action to 'who' (user or channel).
+// Every line of text, and every part of a long one,
+// goes out as an action of its own
 func (bot *Bot) Action(who, text string) {
-	msg := fmt.Sprintf("\u0001ACTION %s\u0001", text)
-	bot.Msg(who, msg)
+	const command = "PRIVMSG"
+	const start, end = "\x01ACTION ", "\x01"
+	// \x01 in the text would end the action early
+	text = strings.ReplaceAll(text, "\x01", "")
+	room := bot.maxMsgSize(command, who) - len(start) - len(end)
+	for _, line := range bot.splitToSize(text, who, room) {
+		bot.Send(command + " " + who + " :" + start + line + end)
+	}
 }
 
 // ChMode is used to change users modes in a channel
@@ -208,13 +216,17 @@ func replyTarget(m *Message) string {
 // either with \n, \r\n or a lone \r, or splitting text to maximally allowed size.
 // Blank lines are skipped, the server rejects messages without text.
 func (bot *Bot) splitText(text, command, who string) []string {
+	return bot.splitToSize(text, who, bot.maxMsgSize(command, who))
+}
+
+// splitToSize is splitText with the room for text worked out already
+func (bot *Bot) splitToSize(text, who string, maxSize int) []string {
 	var ret []string
 
 	// Sanitize input, a lone \r must not reach the server
 	// where it could end the line and start a command
 	text = lineBreaks.Replace(strings.ToValidUTF8(text, ""))
 
-	maxSize := bot.maxMsgSize(command, who)
 	if maxSize < utf8.UTFMax {
 		// Not even one character is sure to fit,
 		// splitting could never make progress
