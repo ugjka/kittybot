@@ -14,6 +14,13 @@ import (
 // be sent through
 func (bot *Bot) startUnixListener() {
 	defer bot.wg.Done()
+	// Only a plain TCP connection can be handed over (not TLS
+	// or a wrapped conn from a custom Dial), so don't offer one
+	tcpCon, ok := bot.con.(*net.TCPConn)
+	if !ok {
+		bot.Debug("not listening for session hijacks, only plain tcp connections can be handed over")
+		return
+	}
 	unaddr, err := net.ResolveUnixAddr("unix", bot.unixastr)
 	if err != nil {
 		panic(err)
@@ -33,7 +40,7 @@ func (bot *Bot) startUnixListener() {
 	defer con.Close()
 	list.Close()
 
-	fi, err := bot.con.(*net.TCPConn).File()
+	fi, err := tcpCon.File()
 	if err != nil {
 		panic(err)
 	}
