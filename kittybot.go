@@ -80,7 +80,8 @@ type Bot struct {
 	// Duration to wait between sending of messages to avoid being
 	// kicked by the server for flooding (default 250ms)
 	ThrottleDelay time.Duration
-	// Enable reply flood protection
+	// Enable reply flood protection.
+	// It and the limits below are read when Run starts
 	LimitReplies bool
 	// Strip irc formatting from incoming messages
 	StripColors bool
@@ -95,9 +96,16 @@ type Bot struct {
 	// Bot's prefix
 	prefix   *ircmsg.Prefix
 	prefixMu *sync.RWMutex
-	// rate limiter
+	// The current session's reply limiter, nil if replies
+	// aren't limited, guarded by mu
 	limiter *rateLimiter
 }
+
+// Default reply limits: 5 messages per 10 seconds
+const (
+	defaultReplyMessageLimit = 5
+	defaultReplyInterval     = 10 * time.Second
+)
 
 func (bot *Bot) String() string {
 	return fmt.Sprintf("Server: %s, Channels: %v, Nick: %s", bot.Host, bot.Channels, bot.getNick())
@@ -112,10 +120,15 @@ func defaultPrefix(nick string) *ircmsg.Prefix {
 	if len(user) > 9 {
 		user = user[:9]
 	}
+	// pad to 157 bytes, a very long nick still gets a host
+	pad := 510 - 353 - len(nick) - len(user)
+	if pad < 1 {
+		pad = 1
+	}
 	return &ircmsg.Prefix{
 		Name: nick,
 		User: user,
-		Host: strings.Repeat("*", 510-353-len(nick)-len(user)),
+		Host: strings.Repeat("*", pad),
 	}
 }
 
@@ -150,8 +163,8 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 		prefix:            defaultPrefix(nick),
 		Logger:            discardLogger(),
 		prefixMu:          &sync.RWMutex{},
-		ReplyMessageLimit: 5,
-		ReplyInterval:     time.Second * 10,
+		ReplyMessageLimit: defaultReplyMessageLimit,
+		ReplyInterval:     defaultReplyInterval,
 	}
 	for _, option := range options {
 		option(&bot)
@@ -366,9 +379,13 @@ func (bot *Bot) Run() (hijacked bool) {
 	}
 
 	// token bucket rate limiter for reply spam
+	var limiter *rateLimiter
 	if bot.LimitReplies {
-		bot.limiter = newRateLimiter(bot.ReplyMessageLimit, bot.ReplyInterval)
-		bot.limiter.start()
+		limiter = newRateLimiter(bot.replyLimits())
+		limiter.start()
+		bot.mu.Lock()
+		bot.limiter = limiter
+		bot.mu.Unlock()
 	}
 
 	bot.mu.Lock()
@@ -404,8 +421,8 @@ func (bot *Bot) Run() (hijacked bool) {
 		}
 	}
 	bot.wg.Wait()
-	if bot.limiter != nil {
-		bot.limiter.kill()
+	if limiter != nil {
+		limiter.kill()
 	}
 	bot.Info("disconnected")
 	return bot.hijacked
@@ -516,6 +533,8 @@ func (bot *Bot) reset() {
 	// they are closed already
 	bot.unixlist = nil
 	bot.con = nil
+	// Run sets up a new one if replies are limited
+	bot.limiter = nil
 	// A new connection registers as Nick, so forget the last
 	// session's nick and prefix (a hijack restores them)
 	bot.nick = bot.Nick
@@ -541,6 +560,23 @@ func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool) {
 	bot.capHandler.mu.Lock()
 	bot.capHandler.capsEnabled = caps
 	bot.capHandler.mu.Unlock()
+}
+
+// replyLimits returns ReplyMessageLimit and ReplyInterval,
+// the defaults in place of values that make no sense
+func (bot *Bot) replyLimits() (int, time.Duration) {
+	limit, interval := bot.ReplyMessageLimit, bot.ReplyInterval
+	if limit < 1 {
+		bot.Error("ReplyMessageLimit must be at least 1, using the default",
+			"ReplyMessageLimit", limit, "default", defaultReplyMessageLimit)
+		limit = defaultReplyMessageLimit
+	}
+	if interval <= 0 {
+		bot.Error("ReplyInterval must be more than 0, using the default",
+			"ReplyInterval", interval, "default", defaultReplyInterval)
+		interval = defaultReplyInterval
+	}
+	return limit, interval
 }
 
 // Handler is used to subscribe and react to events on the bot Server

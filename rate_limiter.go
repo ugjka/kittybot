@@ -21,6 +21,10 @@ func newRateLimiter(messageLimit int, interval time.Duration) *rateLimiter {
 		tokenInterval: interval / time.Duration(messageLimit),
 		killchan:      make(chan struct{}),
 	}
+	// A tiny interval would refill in a busy loop
+	if rl.tokenInterval < time.Millisecond {
+		rl.tokenInterval = time.Millisecond
+	}
 	// Start with a full bucket, otherwise replies right after
 	// (re)connecting get dropped until tokens trickle in
 	for i := 0; i < messageLimit; i++ {

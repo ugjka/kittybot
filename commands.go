@@ -72,8 +72,11 @@ func (bot *Bot) Part(ch, msg string) {
 func (bot *Bot) Reply(m *Message, text string) {
 	const command = "PRIVMSG"
 	who := replyTarget(m)
+	bot.mu.Lock()
+	limiter := bot.limiter
+	bot.mu.Unlock()
 	for _, line := range bot.splitText(text, command, who) {
-		if bot.LimitReplies && bot.limiter.drop() {
+		if limiter != nil && limiter.drop() {
 			bot.Logger.Warn("reply-limiter", "dropped",
 				func() string {
 					if len(line) > 30 {
