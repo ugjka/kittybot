@@ -66,8 +66,9 @@ See [ircmsg.Message](https://pkg.go.dev/github.com/ugjka/ircmsg#Message)
      // Entity that this message was addressed to (channel or user)
      To string
 
-     // Nick of the messages sender (equivalent to Prefix.Name)
-     // Outdated, please use .Name
+     // Nick of the message's sender (Prefix.Name), empty if the line
+     // has no prefix (like PING). Reading .Name on such a line panics,
+     // as Prefix is nil, so From is the safe one to use in conditions
      From string
  }
 ```

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -325,7 +326,7 @@ func (bot *Bot) handleIncomingMessages() {
 		bot.mu.Unlock()
 		go func() {
 			for _, h := range handlers {
-				go h.Handle(bot, msg)
+				go bot.handle(h, msg)
 			}
 		}()
 	}
@@ -614,7 +615,21 @@ func (bot *Bot) replyLimits() (int, time.Duration) {
 	return limit, interval
 }
 
-// Handler is used to subscribe and react to events on the bot Server
+// handle runs one handler on a message. A panic in it, like from
+// reading m.Name on a line without a prefix, is logged with its stack
+// instead of crashing the whole program
+func (bot *Bot) handle(h Handler, m *Message) {
+	defer func() {
+		if r := recover(); r != nil {
+			bot.Error("handler panicked", "panic", r, "line", m.Raw, "stack", string(debug.Stack()))
+		}
+	}()
+	h.Handle(bot, m)
+}
+
+// Handler is used to subscribe and react to events on the bot Server.
+// Every handler runs in its own goroutine for every message,
+// a panic in one is logged at Error level and the bot carries on
 type Handler interface {
 	Handle(*Bot, *Message)
 }
@@ -663,8 +678,9 @@ type Message struct {
 	// Entity that this message was addressed to (channel or user)
 	To string
 
-	// Nick of the messages sender (equivalent to Prefix.Name)
-	// Outdated, please use .Name
+	// Nick of the message's sender (Prefix.Name), empty if the line
+	// has no prefix (like PING). Reading .Name on such a line panics,
+	// as Prefix is nil, so From is the safe one to use in conditions
 	From string
 }
 
