@@ -10,6 +10,9 @@ import (
 
 func capBot(sasl bool, pass string) *Bot {
 	bot := NewBot("irc.example.org:6667", "capbot")
+	// pretend a session is up, so Send queues instead of dropping
+	bot.outgoing = make(chan string, 16)
+	bot.sessionDone = make(chan struct{})
 	bot.capHandler.reset()
 	if sasl {
 		bot.capHandler.saslEnable()

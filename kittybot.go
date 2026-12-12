@@ -25,8 +25,11 @@ type Bot struct {
 	// This is set if we have been hijacked
 	hijacked bool
 	con      net.Conn
-	outgoing chan string
-	handlers []Handler
+	// Outgoing queue of the current session, a new one for every
+	// connection, sessionDone is closed when the session ends
+	outgoing    chan string
+	sessionDone chan struct{}
+	handlers    []Handler
 	// -race complained a lot, we are thread safe now
 	mu sync.Mutex
 	// When did we start? Used for uptime
@@ -37,7 +40,7 @@ type Bot struct {
 	unixsock string
 	unixlist *net.UnixListener
 	// Set when the current session starts closing.
-	// con, unixlist and closing are guarded by mu
+	// con, outgoing, sessionDone, unixlist and closing are guarded by mu
 	closing bool
 	// Log15 loggger
 	log.Logger
@@ -118,7 +121,6 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 		started:         time.Now(),
 		unixastr:        fmt.Sprintf("@%s-%s/bot", host, nick),
 		unixsock:        fmt.Sprintf("/tmp/%s-%s-bot.sock", host, nick),
-		outgoing:        make(chan string, 16),
 		Host:            host,
 		Nick:            nick,
 		nick:            nick,
@@ -228,8 +230,9 @@ func (bot *Bot) connect(host string) error {
 	return nil
 }
 
-// setCon installs the session's connection, unless Close() was called
-// while we were connecting, then it closes con and returns false
+// setCon installs the session's connection with a fresh outgoing queue,
+// unless Close() was called while we were connecting, then it closes con
+// and returns false
 func (bot *Bot) setCon(con net.Conn) bool {
 	bot.mu.Lock()
 	defer bot.mu.Unlock()
@@ -238,6 +241,8 @@ func (bot *Bot) setCon(con net.Conn) bool {
 		return false
 	}
 	bot.con = con
+	bot.outgoing = make(chan string, 16)
+	bot.sessionDone = make(chan struct{})
 	return true
 }
 
@@ -285,8 +290,9 @@ func (bot *Bot) handleIncomingMessages() {
 	bot.close("incoming", scan.Err())
 }
 
-// Handles message speed throtling
-func (bot *Bot) handleOutgoingMessages() {
+// Handles message speed throtling,
+// drains the session's queue until the session is done
+func (bot *Bot) handleOutgoingMessages(outgoing <-chan string, done <-chan struct{}) {
 	defer bot.wg.Done()
 	ticker := time.NewTicker(time.Second * 30)
 	defer ticker.Stop()
@@ -297,10 +303,9 @@ func (bot *Bot) handleOutgoingMessages() {
 	}
 	for {
 		select {
-		case msg, ok := <-bot.outgoing:
-			if !ok {
-				return
-			}
+		case <-done:
+			return
+		case msg := <-outgoing:
 			err := send(msg)
 			if err != nil {
 				bot.close("outgoing", err)
@@ -350,10 +355,13 @@ func (bot *Bot) Run() (hijacked bool) {
 		bot.limiter.start()
 	}
 
+	bot.mu.Lock()
+	outgoing, done := bot.outgoing, bot.sessionDone
+	bot.mu.Unlock()
 	bot.wg.Add(1)
 	go bot.handleIncomingMessages()
 	bot.wg.Add(1)
-	go bot.handleOutgoingMessages()
+	go bot.handleOutgoingMessages(outgoing, done)
 	bot.wg.Add(1)
 	go bot.startUnixListener()
 
@@ -409,16 +417,17 @@ func (bot *Bot) close(fault string, err error) {
 		bot.mu.Lock()
 		bot.closing = true
 		list, con := bot.unixlist, bot.con
+		if con != nil {
+			// The session was up, end its queue: stops the outgoing
+			// goroutine and drops pending and future Sends
+			close(bot.sessionDone)
+		}
 		bot.mu.Unlock()
 		if list != nil {
 			list.Close()
 		}
 		if con != nil {
 			con.Close()
-		}
-		select {
-		case bot.outgoing <- "PING":
-		default:
 		}
 	})
 }

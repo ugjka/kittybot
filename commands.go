@@ -92,9 +92,28 @@ func (bot *Bot) ReplyMaxSize(m *Message) int {
 	return maxSize
 }
 
-// Send any command to the server
+// Send any command to the server.
+// Commands sent while the bot isn't connected are dropped,
+// they never carry over to the next connection
 func (bot *Bot) Send(command string) {
-	bot.outgoing <- command
+	bot.mu.Lock()
+	outgoing, done := bot.outgoing, bot.sessionDone
+	bot.mu.Unlock()
+	if outgoing == nil {
+		bot.Debug("not connected, dropping", "raw", command)
+		return
+	}
+	select {
+	case <-done:
+		bot.Debug("not connected, dropping", "raw", command)
+		return
+	default:
+	}
+	select {
+	case outgoing <- command:
+	case <-done:
+		bot.Debug("not connected, dropping", "raw", command)
+	}
 }
 
 // SetNick sets the bots nick on the irc server.
