@@ -86,8 +86,10 @@ func TestHijackSocketUsesOptionNick(t *testing.T) {
 }
 
 // The bot taking over a session used to carry on with its configured
-// nick, so it missed renames of the nick it really has
-func TestHijackKeepsNick(t *testing.T) {
+// nick, so it missed renames of the nick it really has.
+// Its channels are joined already, but a MOTD line joined them again
+// and fired Joined
+func TestHijackedSession(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +136,7 @@ func TestHijackKeepsNick(t *testing.T) {
 	c := <-srv
 	defer c.Close()
 	c.Write([]byte(":srv 001 nickbot :Welcome\r\n:nickbot!~nb@203.0.113.5 JOIN #test\r\n"))
+	waitLine("JOIN #test")
 	old.SetNick("nickbot2")
 	waitLine("NICK nickbot2")
 	c.Write([]byte(":nickbot!~nb@203.0.113.5 NICK :nickbot2\r\n"))
@@ -164,6 +167,24 @@ func TestHijackKeepsNick(t *testing.T) {
 	}
 	c.Write([]byte(":nickbot2!~nb@203.0.113.5 NICK :nickbot3\r\n"))
 	eventually(t, "the rename after the hijack", func() bool { return bot.getNick() == "nickbot3" })
+
+	c.Write([]byte(":srv 372 nickbot3 :- message of the day\r\n"))
+	quiet := time.After(300 * time.Millisecond)
+	for waiting := true; waiting; {
+		select {
+		case l := <-lines:
+			if strings.HasPrefix(l, "JOIN") {
+				t.Errorf("hijacked session joined again: %q", l)
+			}
+		case <-quiet:
+			waiting = false
+		}
+	}
+	select {
+	case <-bot.Joined:
+		t.Error("Joined fired for a hijacked session")
+	default:
+	}
 	bot.Close()
 	<-done
 	select {

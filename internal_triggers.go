@@ -41,11 +41,13 @@ var joinChannels = Trigger{
 				}
 			}
 			// Fire Joined
+			bot.mu.Lock()
 			select {
 			case <-bot.Joined:
 			default:
 				close(bot.Joined)
 			}
+			bot.mu.Unlock()
 		})
 	},
 }

@@ -65,7 +65,10 @@ type Bot struct {
 	// If you need to do something after a hijack
 	// for example, to run some irc commands or to restore some state
 	HijackAfterFunc func()
-	// Fires after joining the channels
+	// Closed after the bot joins its channels (sends the JOINs).
+	// Once it has fired, Run puts a new one in its place before
+	// returning, so it fires again after a reconnect. It doesn't
+	// fire for a hijacked session, its channels are joined already
 	Joined chan struct{}
 	// An optional function that connects to an IRC server over plaintext:
 	Dial func(network, addr string) (net.Conn, error)
@@ -177,6 +180,9 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	}
 	if bot.Logger == nil {
 		bot.Logger = discardLogger()
+	}
+	if bot.Joined == nil {
+		bot.Joined = make(chan struct{})
 	}
 	bot.AddTrigger(pingPong)
 	bot.AddTrigger(joinChannels)
@@ -424,6 +430,14 @@ func (bot *Bot) Run() (hijacked bool) {
 	if limiter != nil {
 		limiter.kill()
 	}
+	// Joined fired for this session, the next one gets a new channel
+	bot.mu.Lock()
+	select {
+	case <-bot.Joined:
+		bot.Joined = make(chan struct{})
+	default:
+	}
+	bot.mu.Unlock()
 	bot.Info("disconnected")
 	return bot.hijacked
 
@@ -553,7 +567,11 @@ func (bot *Bot) reset() {
 func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool) {
 	bot.mu.Lock()
 	bot.nick = prefix.Name
+	once := bot.joinOnce
 	bot.mu.Unlock()
+	// The channels are joined already, so never join them
+	// (or fire Joined) again in this session, like on a 372
+	once.Do(func() {})
 	bot.prefixMu.Lock()
 	bot.prefix = prefix
 	bot.prefixMu.Unlock()
