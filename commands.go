@@ -60,7 +60,7 @@ func (bot *Bot) NoticeMaxSize(who string) int {
 
 // Part a channel
 func (bot *Bot) Part(ch, msg string) {
-	bot.Send("PART " + ch + " " + msg)
+	bot.Send("PART " + ch + " " + oneLine.Replace(msg))
 }
 
 // Reply sends a message to where the message came from (user or channel)
@@ -92,9 +92,20 @@ func (bot *Bot) ReplyMaxSize(m *Message) int {
 }
 
 // Send any command to the server.
+// A command is one line: anything after a CR, LF or NUL is dropped,
+// so text passed in can't add commands of its own.
 // Commands sent while the bot isn't connected are dropped,
 // they never carry over to the next connection
 func (bot *Bot) Send(command string) {
+	if i := strings.IndexAny(command, "\r\n\x00"); i >= 0 {
+		if rest := strings.TrimLeft(command[i:], "\r\n\x00"); rest != "" {
+			bot.Error("command had more than one line, sending only the first", "dropped", rest)
+		}
+		command = command[:i]
+		if command == "" {
+			return
+		}
+	}
 	bot.mu.Lock()
 	outgoing, done := bot.outgoing, bot.sessionDone
 	bot.mu.Unlock()
@@ -123,9 +134,18 @@ func (bot *Bot) SetNick(nick string) {
 
 // Topic sets the channel 'c' topic (requires bot has proper permissions)
 func (bot *Bot) Topic(c, topic string) {
-	str := fmt.Sprintf("TOPIC %s :%s", c, topic)
+	str := fmt.Sprintf("TOPIC %s :%s", c, oneLine.Replace(topic))
 	bot.Send(str)
 }
+
+// IRC servers may end a line at CR as well as at LF,
+// and an IRC line can't contain NUL
+
+// lineBreaks turns every line break into \n and drops NUL
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "")
+
+// oneLine flattens free text, like a topic or part message, to one line
+var oneLine = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\x00", "")
 
 func (bot *Bot) maxMsgSize(command, who string) int {
 	// Maximum message size that fits into 512 bytes.
@@ -153,12 +173,13 @@ func replyTarget(m *Message) string {
 }
 
 // Splits a given string into a string slice, in chunks ending
-// either with \n, or with \r\n, or splitting text to maximally allowed size.
+// either with \n, \r\n or a lone \r, or splitting text to maximally allowed size.
 func (bot *Bot) splitText(text, command, who string) []string {
 	var ret []string
 
-	// Sanitize input
-	text = strings.ToValidUTF8(text, "")
+	// Sanitize input, a lone \r must not reach the server
+	// where it could end the line and start a command
+	text = lineBreaks.Replace(strings.ToValidUTF8(text, ""))
 
 	maxSize := bot.maxMsgSize(command, who)
 	if maxSize < utf8.UTFMax {
@@ -168,15 +189,13 @@ func (bot *Bot) splitText(text, command, who string) []string {
 		return nil
 	}
 
-	// Split on \n, dropping one \r before it, like bufio.ScanLines
-	// but without its 64KiB line limit
+	// Split into lines, without bufio.Scanner's 64KiB line limit
 	lines := strings.Split(text, "\n")
 	if lines[len(lines)-1] == "" {
 		// text was empty or ended with a newline
 		lines = lines[:len(lines)-1]
 	}
 	for _, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
 		for len(line) > maxSize {
 			// utf-8 aware splitting: cut at the last rune boundary that
 			// fits, at most 3 bytes back as maxSize >= utf8.UTFMax

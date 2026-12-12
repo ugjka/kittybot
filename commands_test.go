@@ -26,12 +26,80 @@ func TestSplitTextLineEndings(t *testing.T) {
 	bot := NewBot("irc.example.org:6667", "kittybot")
 	for _, text := range []string{
 		"", "a", "a\n", "a\r\n", "a\r", "\n", "a\n\n", "a\n\nb",
-		"a\r\nb\r\n", "a\r\r\nb", "a\n\r", "a\rb",
+		"a\r\nb\r\n", "a\n\r",
 	} {
 		got := bot.splitText(text, "PRIVMSG", "#chan")
 		if want := scanLines(text); !reflect.DeepEqual(got, want) {
 			t.Errorf("splitText(%q) = %q, want %q", text, got, want)
 		}
+	}
+	// Unlike bufio.ScanLines a lone \r is a line break too,
+	// and NUL can't be part of an IRC line
+	for text, want := range map[string][]string{
+		"a\rb":            {"a", "b"},
+		"a\r\r\nb":        {"a", "", "b"},
+		"title\rQUIT :x":  {"title", "QUIT :x"},
+		"a\x00b\x00":      {"ab"},
+		"one\rtwo\nthree": {"one", "two", "three"},
+	} {
+		if got := bot.splitText(text, "PRIVMSG", "#chan"); !reflect.DeepEqual(got, want) {
+			t.Errorf("splitText(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// liveBot is a bot with a session up, so Send queues instead of dropping
+func liveBot() *Bot {
+	bot := NewBot("irc.example.org:6667", "kittybot")
+	bot.outgoing = make(chan string, 64)
+	bot.sessionDone = make(chan struct{})
+	return bot
+}
+
+func sent(bot *Bot) []string {
+	var out []string
+	for {
+		select {
+		case l := <-bot.outgoing:
+			out = append(out, l)
+		default:
+			return out
+		}
+	}
+}
+
+// Text handed to any command must not be able to start a command of its own
+func TestCommandsCannotInject(t *testing.T) {
+	for _, evil := range []string{"\rQUIT :pwned", "\nQUIT :pwned", "\r\nQUIT :pwned", "\x00QUIT :pwned"} {
+		bot := liveBot()
+		bot.Msg("#c", "hi"+evil)
+		bot.Notice("#c", "hi"+evil)
+		bot.Action("#c", "waves"+evil)
+		bot.Reply(&Message{To: "#c"}, "hi"+evil)
+		bot.Topic("#c", "topic"+evil)
+		bot.Part("#c", "bye"+evil)
+		bot.Part("#c"+evil, "bye")
+		bot.Join("#c" + evil)
+		bot.ChMode("nick"+evil, "#c", "+o")
+		bot.SetNick("nick" + evil)
+		bot.Send("PRIVMSG #c :raw" + evil)
+		for _, line := range sent(bot) {
+			if strings.ContainsAny(line, "\r\n\x00") || strings.HasPrefix(line, "QUIT") {
+				t.Errorf("payload %q: sent %q", evil, line)
+			}
+		}
+	}
+}
+
+func TestSendKeepsFirstLine(t *testing.T) {
+	bot := liveBot()
+	bot.Send("PASS secret\n") // e.g. read from a file
+	bot.Send("JOIN #a\r\nPRIVMSG #b :x")
+	bot.Send("\r\nQUIT")
+	bot.Topic("#c", "line one\r\nline two")
+	want := []string{"PASS secret", "JOIN #a", "TOPIC #c :line one line two"}
+	if got := sent(bot); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %q, want %q", got, want)
 	}
 }
 
