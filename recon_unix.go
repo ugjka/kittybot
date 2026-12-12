@@ -30,9 +30,9 @@ func (bot *Bot) startUnixListener() {
 	if err != nil {
 		panic(err)
 	}
-	bot.mu.Lock()
-	bot.unixlist = list
-	bot.mu.Unlock()
+	if !bot.setUnixListener(list) {
+		return
+	}
 	con, err := list.AcceptUnix()
 	if err != nil {
 		return
@@ -96,7 +96,9 @@ func (bot *Bot) hijackSession() bool {
 	if err != nil {
 		panic(err)
 	}
+	if !bot.setCon(netcon) {
+		return false
+	}
 	bot.reconnecting = true
-	bot.con = netcon
 	return true
 }

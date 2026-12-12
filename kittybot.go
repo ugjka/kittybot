@@ -3,6 +3,7 @@ package kitty
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -35,6 +36,9 @@ type Bot struct {
 	// Unix domain socket address for other Unixes
 	unixsock string
 	unixlist *net.UnixListener
+	// Set when the current session starts closing.
+	// con, unixlist and closing are guarded by mu
+	closing bool
 	// Log15 loggger
 	log.Logger
 	joinOnce  sync.Once
@@ -193,7 +197,7 @@ func (bot *Bot) getNick() string {
 	return bot.nick
 }
 
-func (bot *Bot) connect(host string) (err error) {
+func (bot *Bot) connect(host string) error {
 	bot.Debug("connecting")
 	dial := bot.Dial
 	if dial == nil {
@@ -204,12 +208,50 @@ func (bot *Bot) connect(host string) (err error) {
 		dialTLS = tls.Dial
 	}
 
+	var con net.Conn
+	var err error
 	if bot.SSL {
-		bot.con, err = dialTLS("tcp", host, &bot.TLSConfig)
+		var tlsCon *tls.Conn
+		tlsCon, err = dialTLS("tcp", host, &bot.TLSConfig)
+		if err == nil {
+			con = tlsCon
+		}
 	} else {
-		bot.con, err = dial("tcp", host)
+		con, err = dial("tcp", host)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if !bot.setCon(con) {
+		return errors.New("bot closed while connecting")
+	}
+	return nil
+}
+
+// setCon installs the session's connection, unless Close() was called
+// while we were connecting, then it closes con and returns false
+func (bot *Bot) setCon(con net.Conn) bool {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	if bot.closing {
+		con.Close()
+		return false
+	}
+	bot.con = con
+	return true
+}
+
+// setUnixListener records the session's listener, unless the session
+// is already closing, then it closes list and returns false
+func (bot *Bot) setUnixListener(list *net.UnixListener) bool {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	if bot.closing {
+		list.Close()
+		return false
+	}
+	bot.unixlist = list
+	return true
 }
 
 // https://modern.ircdocs.horse/formatting.html#characters
@@ -362,10 +404,18 @@ func (bot *Bot) close(fault string, err error) {
 		if err != nil {
 			bot.Error(fault, "error", err)
 		}
-		if bot.unixlist != nil {
-			bot.unixlist.Close()
+		// Whatever isn't set up yet gets closed by
+		// setCon/setUnixListener when they see closing
+		bot.mu.Lock()
+		bot.closing = true
+		list, con := bot.unixlist, bot.con
+		bot.mu.Unlock()
+		if list != nil {
+			list.Close()
 		}
-		bot.con.Close()
+		if con != nil {
+			con.Close()
+		}
 		select {
 		case bot.outgoing <- "PING":
 		default:
@@ -433,6 +483,11 @@ func (bot *Bot) reset() {
 	bot.mu.Lock()
 	bot.joinOnce = sync.Once{}
 	bot.closeOnce = sync.Once{}
+	bot.closing = false
+	// Drop the previous session's listener and connection,
+	// they are closed already
+	bot.unixlist = nil
+	bot.con = nil
 	bot.mu.Unlock()
 	bot.wg = sync.WaitGroup{}
 	bot.hijacked = false
