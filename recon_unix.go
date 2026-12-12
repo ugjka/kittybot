@@ -5,6 +5,7 @@ package kitty
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"syscall"
@@ -12,6 +13,11 @@ import (
 	"github.com/ftrvxmtrx/fd"
 	"github.com/ugjka/ircmsg"
 )
+
+// Unix domain socket address for other Unixes
+func (bot *Bot) unixSockPath() string {
+	return fmt.Sprintf("/tmp/%s-%s-bot.sock", bot.Host, bot.Nick)
+}
 
 // startUnixListener starts up a unix domain socket listener for reconnects to
 // be sent through
@@ -24,14 +30,14 @@ func (bot *Bot) startUnixListener() {
 		bot.Debug("not listening for session hijacks, only plain tcp connections can be handed over")
 		return
 	}
-	unaddr, err := net.ResolveUnixAddr("unix", bot.unixsock)
+	unaddr, err := net.ResolveUnixAddr("unix", bot.unixSockPath())
 	if err != nil {
 		panic(err)
 	}
 
 	// Unlink the socket so we don't have to worry about removing it
 	// We can ignore any error here
-	syscall.Unlink(bot.unixsock)
+	syscall.Unlink(bot.unixSockPath())
 
 	list, err := net.ListenUnix("unix", unaddr)
 	if err != nil {
@@ -71,7 +77,7 @@ func (bot *Bot) startUnixListener() {
 
 // Attempt to hijack session previously running bot
 func (bot *Bot) hijackSession() bool {
-	con, err := net.Dial("unix", bot.unixsock)
+	con, err := net.Dial("unix", bot.unixSockPath())
 	if err != nil {
 		bot.Info("Couldnt restablish connection, no prior bot.", "err", err)
 		return false
@@ -93,19 +99,19 @@ func (bot *Bot) hijackSession() bool {
 	if !sc.Scan() {
 		panic(sc.Err())
 	}
-	bot.prefixMu.Lock()
-	bot.prefix = ircmsg.ParsePrefix(sc.Text())
-	bot.prefixMu.Unlock()
+	prefix := ircmsg.ParsePrefix(sc.Text())
 	if !sc.Scan() {
 		panic(sc.Err())
 	}
-	err = json.Unmarshal(sc.Bytes(), &bot.capHandler.capsEnabled)
+	caps := make(map[string]bool)
+	err = json.Unmarshal(sc.Bytes(), &caps)
 	if err != nil {
 		panic(err)
 	}
 	if !bot.setCon(netcon) {
 		return false
 	}
+	bot.restoreSession(prefix, caps)
 	bot.reconnecting = true
 	return true
 }

@@ -33,11 +33,7 @@ type Bot struct {
 	// -race complained a lot, we are thread safe now
 	mu sync.Mutex
 	// When did we start? Used for uptime
-	started time.Time
-	// Unix domain abstract socket address for reconnects (linux only)
-	unixastr string
-	// Unix domain socket address for other Unixes
-	unixsock string
+	started  time.Time
 	unixlist *net.UnixListener
 	// Set when the current session starts closing.
 	// con, outgoing, sessionDone, unixlist, closing and handlers are guarded by mu
@@ -107,51 +103,55 @@ func (bot *Bot) String() string {
 	return fmt.Sprintf("Server: %s, Channels: %v, Nick: %s", bot.Host, bot.Channels, bot.getNick())
 }
 
+// defaultPrefix is a somewhat sane stand-in for the bot's prefix until
+// the server shows us the real one (our own JOIN), for example if the
+// server doesn't advertise joins. Its host is padded long, so the
+// room for message text is never overestimated
+func defaultPrefix(nick string) *ircmsg.Prefix {
+	user := nick
+	if len(user) > 9 {
+		user = user[:9]
+	}
+	return &ircmsg.Prefix{
+		Name: nick,
+		User: user,
+		Host: strings.Repeat("*", 510-353-len(nick)-len(user)),
+	}
+}
+
 // NewBot creates a new instance of Bot
 func NewBot(host, nick string, options ...func(*Bot)) *Bot {
-
-	// determine user for intial prefix
-	user := func() string {
-		if len(nick) > 9 {
-			return nick[:9]
-		}
-		return nick
-	}()
-
 	// Defaults are set here
 	bot := Bot{
-		started:         time.Now(),
-		joinOnce:        &sync.Once{},
-		closeOnce:       &sync.Once{},
-		unixastr:        fmt.Sprintf("@%s-%s/bot", host, nick),
-		unixsock:        fmt.Sprintf("/tmp/%s-%s-bot.sock", host, nick),
-		Host:            host,
-		Nick:            nick,
-		nick:            nick,
-		Realname:        nick,
-		capHandler:      &ircCaps{},
-		ThrottleDelay:   time.Millisecond * 300,
-		PingTimeout:     300 * time.Second,
-		HijackSession:   false,
-		HijackAfterFunc: func() {},
-		Joined:          make(chan struct{}),
-		SSL:             false,
-		SASL:            false,
-		Channels:        []string{"#test"},
-		Password:        "",
-		// Somewhat sane default if for some reason we can't retrieve bot's prefix
-		// for example, if the server doesn't advertise joins
-		prefix: &ircmsg.Prefix{
-			Name: nick,
-			User: user,
-			Host: strings.Repeat("*", 510-353-len(nick)-len(user)),
-		},
+		started:           time.Now(),
+		joinOnce:          &sync.Once{},
+		closeOnce:         &sync.Once{},
+		Host:              host,
+		Nick:              nick,
+		nick:              nick,
+		capHandler:        &ircCaps{},
+		ThrottleDelay:     time.Millisecond * 300,
+		PingTimeout:       300 * time.Second,
+		HijackSession:     false,
+		HijackAfterFunc:   func() {},
+		Joined:            make(chan struct{}),
+		SSL:               false,
+		SASL:              false,
+		Channels:          []string{"#test"},
+		Password:          "",
+		prefix:            defaultPrefix(nick),
 		prefixMu:          &sync.RWMutex{},
 		ReplyMessageLimit: 5,
 		ReplyInterval:     time.Second * 10,
 	}
 	for _, option := range options {
 		option(&bot)
+	}
+	// Options may have changed Nick
+	bot.nick = bot.Nick
+	bot.prefix = defaultPrefix(bot.Nick)
+	if bot.Realname == "" {
+		bot.Realname = bot.Nick
 	}
 	// Discard logs by default
 	bot.Logger = log.New()
@@ -160,6 +160,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	bot.AddTrigger(pingPong)
 	bot.AddTrigger(joinChannels)
 	bot.AddTrigger(getPrefix)
+	bot.AddTrigger(hostChange)
 	bot.AddTrigger(setNick)
 	bot.AddTrigger(nickError)
 	bot.AddTrigger(bot.capHandler)
@@ -507,11 +508,31 @@ func (bot *Bot) reset() {
 	// they are closed already
 	bot.unixlist = nil
 	bot.con = nil
+	// A new connection registers as Nick, so forget the last
+	// session's nick and prefix (a hijack restores them)
+	bot.nick = bot.Nick
 	bot.mu.Unlock()
+	bot.prefixMu.Lock()
+	bot.prefix = defaultPrefix(bot.Nick)
+	bot.prefixMu.Unlock()
 	bot.wg = sync.WaitGroup{}
 	bot.hijacked = false
 	bot.reconnecting = false
 	bot.capHandler.reset()
+}
+
+// restoreSession carries on as the instance we hijacked from:
+// its nick, prefix and enabled capabilities
+func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool) {
+	bot.mu.Lock()
+	bot.nick = prefix.Name
+	bot.mu.Unlock()
+	bot.prefixMu.Lock()
+	bot.prefix = prefix
+	bot.prefixMu.Unlock()
+	bot.capHandler.mu.Lock()
+	bot.capHandler.capsEnabled = caps
+	bot.capHandler.mu.Unlock()
 }
 
 // Handler is used to subscribe and react to events on the bot Server

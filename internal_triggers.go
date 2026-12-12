@@ -67,6 +67,31 @@ var getPrefix = Trigger{
 	},
 }
 
+// Track changes of our own user/host, so the prefix and with it the
+// room left for message text stays right (we request chghost, so the
+// server sends CHGHOST instead of a QUIT and JOIN)
+var hostChange = Trigger{
+	Condition: func(bot *Bot, m *Message) bool {
+		switch m.Command {
+		case "CHGHOST": // :nick!olduser@oldhost CHGHOST newuser newhost
+			return len(m.Params) >= 2 && m.Prefix != nil && m.Name == bot.getNick()
+		case "396": // :server 396 nick [user@]host :is now your displayed host
+			return len(m.Params) >= 2
+		}
+		return false
+	},
+	Action: func(bot *Bot, m *Message) {
+		if m.Command == "CHGHOST" {
+			bot.PrefixChange("", m.Param(0), m.Param(1))
+		} else if user, host, ok := strings.Cut(m.Param(1), "@"); ok {
+			bot.PrefixChange("", user, host)
+		} else {
+			bot.PrefixChange("", "", m.Param(1))
+		}
+		bot.Info("host changed", "prefix", bot.Prefix().String())
+	},
+}
+
 // Track nick changes internally so we can adjust the bot's prefix
 var setNick = Trigger{
 	Condition: func(bot *Bot, m *Message) bool {

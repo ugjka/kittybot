@@ -2,6 +2,7 @@ package kitty
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -62,7 +63,7 @@ func TestNoHijackListenerForNonTCPConn(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("bot never registered")
 	}
-	if c, err := net.Dial("unix", bot.unixastr); err == nil {
+	if c, err := net.Dial("unix", bot.unixAbstractAddr()); err == nil {
 		c.Close()
 		t.Fatal("hijack socket is listening for a connection that can't be handed over")
 	}
@@ -73,4 +74,103 @@ func TestNoHijackListenerForNonTCPConn(t *testing.T) {
 	}
 	bot.Close()
 	<-done
+}
+
+// The hijack socket was named after the constructor's nick, so a bot
+// whose Nick is set by an option couldn't find its old instance
+func TestHijackSocketUsesOptionNick(t *testing.T) {
+	bot := NewBot("irc.example.org:6667", "first", func(b *Bot) { b.Nick = "second" })
+	if got, want := bot.unixAbstractAddr(), "@irc.example.org:6667-second/bot"; got != want {
+		t.Errorf("hijack socket %q, want %q", got, want)
+	}
+}
+
+// The bot taking over a session used to carry on with its configured
+// nick, so it missed renames of the nick it really has
+func TestHijackKeepsNick(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := make(chan net.Conn, 1)
+	lines := make(chan string, 16)
+	readErr := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			readErr <- err
+			return
+		}
+		srv <- c
+		sc := bufio.NewScanner(c)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		readErr <- sc.Err()
+	}()
+	waitLine := func(want string) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case l := <-lines:
+				if l == want {
+					return
+				}
+			case err := <-readErr:
+				t.Fatalf("connection ended before %q (read error: %v)", want, err)
+			case <-timeout:
+				t.Fatalf("server never got %q", want)
+			}
+		}
+	}
+	fast := func(b *Bot) { b.ThrottleDelay = time.Millisecond }
+
+	old := NewBot(ln.Addr().String(), "nickbot", fast)
+	oldDone := make(chan bool, 1)
+	go func() { oldDone <- old.Run() }()
+	waitLine("NICK nickbot")
+	c := <-srv
+	defer c.Close()
+	c.Write([]byte(":srv 001 nickbot :Welcome\r\n:nickbot!~nb@203.0.113.5 JOIN #test\r\n"))
+	old.SetNick("nickbot2")
+	waitLine("NICK nickbot2")
+	c.Write([]byte(":nickbot!~nb@203.0.113.5 NICK :nickbot2\r\n"))
+	eventually(t, "the rename", func() bool { return old.Prefix().String() == "nickbot2!~nb@203.0.113.5" })
+	eventually(t, "the hijack socket", func() bool {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		return old.unixlist != nil
+	})
+
+	bot := NewBot(ln.Addr().String(), "nickbot", fast, ReconOpt())
+	done := make(chan struct{})
+	go func() {
+		bot.Run()
+		close(done)
+	}()
+	select {
+	case hijacked := <-oldDone:
+		if !hijacked {
+			t.Fatal("old instance stopped without being hijacked")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session was never hijacked")
+	}
+	eventually(t, "the session handed over", func() bool { return bot.Prefix().String() == "nickbot2!~nb@203.0.113.5" })
+	if got := bot.getNick(); got != "nickbot2" {
+		t.Errorf("after the hijack the bot tracks nick %q, the session's nick is nickbot2", got)
+	}
+	c.Write([]byte(":nickbot2!~nb@203.0.113.5 NICK :nickbot3\r\n"))
+	eventually(t, "the rename after the hijack", func() bool { return bot.getNick() == "nickbot3" })
+	bot.Close()
+	<-done
+	select {
+	case err := <-readErr:
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("read error: %v", err)
+		}
+	default:
+	}
 }
