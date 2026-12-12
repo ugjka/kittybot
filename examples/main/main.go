@@ -39,7 +39,7 @@ func main() {
 	fmt.Println("Bot shutting down.")
 }
 
-// This trigger replies Hello when you say hello
+// This trigger replies Hello when you say -info
 var sayInfoMessage = kitty.Trigger{
 	Condition: func(bot *kitty.Bot, m *kitty.Message) bool {
 		return m.Command == "PRIVMSG" && m.Content == "-info"
@@ -49,7 +49,7 @@ var sayInfoMessage = kitty.Trigger{
 	},
 }
 
-// This trigger replies Hello when you say hello
+// This trigger replies twice, 5 seconds apart, when you say -long
 var longTrigger = kitty.Trigger{
 	Condition: func(bot *kitty.Bot, m *kitty.Message) bool {
 		return m.Command == "PRIVMSG" && m.Content == "-long"
