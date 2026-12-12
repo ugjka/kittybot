@@ -1,7 +1,6 @@
 package kitty
 
 import (
-	"bufio"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -162,25 +161,31 @@ func (bot *Bot) splitText(text, command, who string) []string {
 	text = strings.ToValidUTF8(text, "")
 
 	maxSize := bot.maxMsgSize(command, who)
+	if maxSize < utf8.UTFMax {
+		// Not even one character is sure to fit,
+		// splitting could never make progress
+		bot.Error("no room for message text, target too long", "target", who, "room", maxSize)
+		return nil
+	}
 
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	for scanner.Scan() {
-		line := scanner.Text()
+	// Split on \n, dropping one \r before it, like bufio.ScanLines
+	// but without its 64KiB line limit
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" {
+		// text was empty or ended with a newline
+		lines = lines[:len(lines)-1]
+	}
+	for _, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
 		for len(line) > maxSize {
-			totalSize := 0
-			runeSize := 0
-			// utf-8 aware splitting
-			for _, v := range line {
-				runeSize = utf8.RuneLen(v)
-				if totalSize+runeSize > maxSize {
-					ret = append(ret, line[:totalSize])
-					line = line[totalSize:]
-					totalSize = runeSize
-					continue
-				}
-				totalSize += runeSize
+			// utf-8 aware splitting: cut at the last rune boundary that
+			// fits, at most 3 bytes back as maxSize >= utf8.UTFMax
+			cut := maxSize
+			for !utf8.RuneStart(line[cut]) {
+				cut--
 			}
-
+			ret = append(ret, line[:cut])
+			line = line[cut:]
 		}
 		ret = append(ret, line)
 	}
