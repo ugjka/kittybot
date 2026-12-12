@@ -81,6 +81,10 @@ type Bot struct {
 	Nick string
 	// Transient nick, that is used internally to track nick changes and calculate the prefix for the bot
 	nick string
+	// Nick handling of the current session, see nick.go, guarded by mu
+	nickState nickState
+	// How often to ask for Nick back after registering with another nick
+	regainNickInterval time.Duration
 	// This bots realname
 	Realname string
 	// Duration to wait between sending of messages to avoid being
@@ -175,6 +179,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	for _, option := range options {
 		option(&bot)
 	}
+	bot.regainNickInterval = defaultRegainNickInterval
 	// Options may have changed Nick
 	bot.nick = bot.Nick
 	bot.prefix = defaultPrefix(bot.Nick)
@@ -193,6 +198,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	bot.AddTrigger(hostChange)
 	bot.AddTrigger(setNick)
 	bot.AddTrigger(nickError)
+	bot.AddTrigger(welcome)
 	bot.AddTrigger(bot.capHandler)
 	bot.AddTrigger(saslFail)
 	bot.AddTrigger(saslSuccess)
@@ -572,6 +578,7 @@ func (bot *Bot) reset() {
 	// A new connection registers as Nick, so forget the last
 	// session's nick and prefix (a hijack restores them)
 	bot.nick = bot.Nick
+	bot.nickState = nickState{tried: bot.Nick}
 	bot.mu.Unlock()
 	bot.prefixMu.Lock()
 	bot.prefix = defaultPrefix(bot.Nick)
@@ -587,6 +594,9 @@ func (bot *Bot) reset() {
 func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool) {
 	bot.mu.Lock()
 	bot.nick = prefix.Name
+	// The session is registered already, a nick error in it
+	// isn't one to pick another nick for
+	bot.nickState.registered = true
 	once := bot.joinOnce
 	bot.mu.Unlock()
 	// The channels are joined already, so never join them

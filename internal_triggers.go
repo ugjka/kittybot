@@ -115,6 +115,9 @@ var nickError = Trigger{
 			m.Command == "432" || m.Command == "431" || m.Command == "400"
 	},
 	Action: func(bot *Bot, m *Message) {
+		if bot.handleNickInUse(m) {
+			return
+		}
 		bot.Error("nick change error", m.Param(1), m.Content)
 	},
 }

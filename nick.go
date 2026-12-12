@@ -1,0 +1,149 @@
+package kitty
+
+import (
+	"strconv"
+	"strings"
+	"time"
+)
+
+// When our nick is taken while we register (say, our last connection is
+// still on the server after a network drop) the server never welcomes us
+// and drops us after a while. So we register with another nick (nick_,
+// nick_2, ...) and keep asking for ours back
+
+// maxNickAttempts is how many other nicks we try while registering
+const maxNickAttempts = 10
+
+// defaultRegainNickInterval is how often a bot that registered
+// with another nick asks for its own back
+const defaultRegainNickInterval = 30 * time.Second
+
+// nickState is the current session's nick handling, guarded by Bot.mu
+type nickState struct {
+	// got 001, the server welcomed us
+	registered bool
+	// nick of the last NICK sent while registering
+	tried string
+	// other nicks tried while registering
+	attempts int
+	// longest nick the server takes, 0 if we don't know
+	limit int
+	// the other nick we registered with, if we did
+	alt string
+}
+
+// handleNickInUse picks another nick when ours is taken while we register,
+// and keeps failed attempts to get our nick back out of the error log.
+// It returns false for nick errors it leaves to the caller
+func (bot *Bot) handleNickInUse(m *Message) bool {
+	inUse := m.Command == "433" || m.Command == "436"
+	bot.mu.Lock()
+	st := &bot.nickState
+	if st.registered {
+		regaining := inUse && st.alt != "" && bot.nick == st.alt &&
+			strings.EqualFold(m.Param(1), bot.Nick)
+		bot.mu.Unlock()
+		if regaining {
+			bot.Debug("nick still in use", "nick", bot.Nick)
+		}
+		return regaining
+	}
+	// 432 for one of our other nicks: too long for the server
+	tooLong := m.Command == "432" && st.attempts > 0
+	if !inUse && !tooLong {
+		bot.mu.Unlock()
+		return false
+	}
+	if st.attempts >= maxNickAttempts {
+		st.attempts++
+		gaveUp := st.attempts == maxNickAttempts+1
+		bot.mu.Unlock()
+		if gaveUp {
+			bot.Error("no free nick found, giving up", "tried", maxNickAttempts)
+		}
+		return true
+	}
+	tried := st.tried
+	switch reported := m.Param(1); {
+	case tooLong:
+		st.limit = len(tried) - 1
+	case len(reported) < len(tried) && strings.HasPrefix(tried, reported):
+		// the server cut our nick to the length it takes
+		st.limit = len(reported)
+	}
+	st.attempts++
+	alt := altNick(bot.Nick, st.attempts, st.limit)
+	st.tried = alt
+	bot.nick = alt
+	bot.mu.Unlock()
+	bot.PrefixChange(alt, "", "")
+	bot.Warn("nick in use, trying another", "nick", tried, "trying", alt)
+	bot.SetNick(alt)
+	return true
+}
+
+// altNick returns the n-th other nick for nick: nick_, nick_2, nick_3...
+// shortened to fit limit, if that's known
+func altNick(nick string, n, limit int) string {
+	suffix := "_"
+	if n > 1 {
+		suffix += strconv.Itoa(n)
+	}
+	if limit > 0 && len(nick)+len(suffix) > limit {
+		cut := limit - len(suffix)
+		if cut < 1 {
+			cut = 1
+		}
+		if cut < len(nick) {
+			nick = nick[:cut]
+		}
+	}
+	return nick + suffix
+}
+
+// welcome marks the session registered, and if we registered
+// with another nick starts asking for ours back
+var welcome = Trigger{
+	Condition: func(bot *Bot, m *Message) bool {
+		return m.Command == "001"
+	},
+	Action: func(bot *Bot, m *Message) {
+		bot.mu.Lock()
+		st := &bot.nickState
+		if st.registered {
+			bot.mu.Unlock()
+			return
+		}
+		st.registered = true
+		alt := ""
+		if bot.nick != bot.Nick {
+			alt = bot.nick
+			st.alt = alt
+		}
+		done := bot.sessionDone
+		bot.mu.Unlock()
+		if alt != "" {
+			go bot.regainNick(alt, done)
+		}
+	},
+}
+
+// regainNick asks for our nick every regainNickInterval
+// while we still have the other one, until the session ends
+func (bot *Bot) regainNick(alt string, done <-chan struct{}) {
+	bot.Info("registered with another nick, will ask for ours back", "nick", alt, "ours", bot.Nick)
+	t := time.NewTicker(bot.regainNickInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		// we have ours back, or the nick was changed some other way
+		if bot.getNick() != alt {
+			return
+		}
+		bot.SetNick(bot.Nick)
+	}
+}
