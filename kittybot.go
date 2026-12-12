@@ -92,7 +92,7 @@ type Bot struct {
 	// default: 5 messages per 10 seconds
 	ReplyMessageLimit int
 	ReplyInterval     time.Duration
-	// Maxmimum time between incoming data
+	// Maximum time between incoming data, 0 or less for no limit
 	PingTimeout time.Duration
 
 	TLSConfig tls.Config
@@ -299,10 +299,17 @@ var stripReg = regexp.MustCompile(
 // Incoming message gathering routine
 func (bot *Bot) handleIncomingMessages() {
 	defer bot.wg.Done()
+	// Disconnect if we have seen absolutely nothing for defined amount of time
+	// (the keepalive PING gets a PONG back, if the connection is alive)
+	setDeadline := func() {
+		if bot.PingTimeout > 0 {
+			bot.con.SetDeadline(time.Now().Add(bot.PingTimeout))
+		}
+	}
+	setDeadline()
 	scan := bufio.NewScanner(bot.con)
 	for scan.Scan() {
-		// Disconnect if we have seen absolutely nothing for defined amount of time
-		bot.con.SetDeadline(time.Now().Add(bot.PingTimeout))
+		setDeadline()
 		raw := scan.Text()
 		if bot.StripColors {
 			raw = stripReg.ReplaceAllString(raw, "")
@@ -347,7 +354,7 @@ func (bot *Bot) handleOutgoingMessages(outgoing <-chan string, done <-chan struc
 				return
 			}
 		case <-ticker.C:
-			err := send(fmt.Sprintf("PING :%s", strings.Split(bot.Host, ":")[0]))
+			err := send(bot.keepalivePing())
 			if err != nil {
 				bot.close("outgoing", err)
 				return
@@ -355,6 +362,16 @@ func (bot *Bot) handleOutgoingMessages(outgoing <-chan string, done <-chan struc
 		}
 		time.Sleep(bot.ThrottleDelay)
 	}
+}
+
+// keepalivePing is the PING sent every 30 seconds,
+// with the server's host name as its token
+func (bot *Bot) keepalivePing() string {
+	host, _, err := net.SplitHostPort(bot.Host)
+	if err != nil {
+		host = bot.Host
+	}
+	return "PING :" + host
 }
 
 // Run starts the bot and connects to the server. Blocks until we disconnect from the server.

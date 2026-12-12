@@ -2,7 +2,6 @@ package kitty
 
 import (
 	"bufio"
-	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -187,11 +186,13 @@ func TestHijackedSession(t *testing.T) {
 	}
 	bot.Close()
 	<-done
+	// The old instance used to keep a copy of the connection open
 	select {
 	case err := <-readErr:
-		if err != nil && !errors.Is(err, net.ErrClosed) {
+		if err != nil {
 			t.Errorf("read error: %v", err)
 		}
-	default:
+	case <-time.After(5 * time.Second):
+		t.Error("the connection stayed open after the new instance closed it")
 	}
 }

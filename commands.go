@@ -194,18 +194,19 @@ func (bot *Bot) maxMsgSize(command, who string) int {
 	return maxSize
 }
 
+// replyTarget is where a message was sent to if that was a channel
+// (any channel type, or like @#chan for its ops), else its sender.
+// Nicks can't start with a channel type or a status prefix
 func replyTarget(m *Message) string {
-	var target string
-	if strings.Contains(m.To, "#") {
-		target = m.To
-	} else {
-		target = m.From
+	if m.To != "" && strings.IndexByte("#&+!@%~", m.To[0]) >= 0 {
+		return m.To
 	}
-	return target
+	return m.From
 }
 
 // Splits a given string into a string slice, in chunks ending
 // either with \n, \r\n or a lone \r, or splitting text to maximally allowed size.
+// Blank lines are skipped, the server rejects messages without text.
 func (bot *Bot) splitText(text, command, who string) []string {
 	var ret []string
 
@@ -222,12 +223,10 @@ func (bot *Bot) splitText(text, command, who string) []string {
 	}
 
 	// Split into lines, without bufio.Scanner's 64KiB line limit
-	lines := strings.Split(text, "\n")
-	if lines[len(lines)-1] == "" {
-		// text was empty or ended with a newline
-		lines = lines[:len(lines)-1]
-	}
-	for _, line := range lines {
+	for _, line := range strings.Split(text, "\n") {
+		if line == "" {
+			continue
+		}
 		for len(line) > maxSize {
 			// utf-8 aware splitting: cut at the last rune boundary that
 			// fits, at most 3 bytes back as maxSize >= utf8.UTFMax

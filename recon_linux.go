@@ -50,6 +50,9 @@ func (bot *Bot) startUnixListener() {
 	if err != nil {
 		panic(err)
 	}
+	// A duplicate of the connection's fd, keeping it would keep
+	// the connection open after the new instance closes it
+	defer fi.Close()
 	err = fd.Put(con, fi)
 	if err != nil {
 		panic(err)
@@ -60,7 +63,7 @@ func (bot *Bot) startUnixListener() {
 	if err != nil {
 		panic(err)
 	}
-	err = json.NewEncoder(con).Encode(bot.capHandler.capsEnabled)
+	err = json.NewEncoder(con).Encode(bot.capHandler.enabled())
 	if err != nil {
 		panic(err)
 	}

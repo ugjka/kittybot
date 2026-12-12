@@ -11,12 +11,15 @@ import (
 	"github.com/ugjka/ircmsg"
 )
 
-// scanLines is what splitText used to do for short lines
+// scanLines is what splitText used to do for short lines,
+// minus blank lines: an empty PRIVMSG only gets an error back
 func scanLines(text string) []string {
 	var out []string
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
-		out = append(out, sc.Text())
+		if sc.Text() != "" {
+			out = append(out, sc.Text())
+		}
 	}
 	if err := sc.Err(); err != nil {
 		panic(err)
@@ -39,7 +42,7 @@ func TestSplitTextLineEndings(t *testing.T) {
 	// and NUL can't be part of an IRC line
 	for text, want := range map[string][]string{
 		"a\rb":            {"a", "b"},
-		"a\r\r\nb":        {"a", "", "b"},
+		"a\r\r\nb":        {"a", "b"},
 		"title\rQUIT :x":  {"title", "QUIT :x"},
 		"a\x00b\x00":      {"ab"},
 		"one\rtwo\nthree": {"one", "two", "three"},

@@ -17,6 +17,17 @@ type ircCaps struct {
 	done        bool
 }
 
+// enabled returns a copy of capsEnabled
+func (c *ircCaps) enabled() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	caps := make(map[string]bool, len(c.capsEnabled))
+	for k, v := range c.capsEnabled {
+		caps[k] = v
+	}
+	return caps
+}
+
 func (c *ircCaps) saslEnable() {
 	c.mu.Lock()
 	c.saslOn = true
