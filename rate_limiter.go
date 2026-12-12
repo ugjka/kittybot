@@ -14,13 +14,19 @@ type rateLimiter struct {
 }
 
 func newRateLimiter(messageLimit int, interval time.Duration) *rateLimiter {
-	return &rateLimiter{
+	rl := &rateLimiter{
 		messageLimit:  messageLimit,
 		interval:      interval,
 		tokens:        make(chan struct{}, messageLimit),
 		tokenInterval: interval / time.Duration(messageLimit),
 		killchan:      make(chan struct{}),
 	}
+	// Start with a full bucket, otherwise replies right after
+	// (re)connecting get dropped until tokens trickle in
+	for i := 0; i < messageLimit; i++ {
+		rl.tokens <- struct{}{}
+	}
+	return rl
 }
 
 func (rl *rateLimiter) start() {
