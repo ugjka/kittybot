@@ -40,7 +40,7 @@ type Bot struct {
 	unixsock string
 	unixlist *net.UnixListener
 	// Set when the current session starts closing.
-	// con, outgoing, sessionDone, unixlist and closing are guarded by mu
+	// con, outgoing, sessionDone, unixlist, closing and handlers are guarded by mu
 	closing bool
 	// Log15 loggger
 	log.Logger
@@ -281,8 +281,11 @@ func (bot *Bot) handleIncomingMessages() {
 			// blank or malformed line, nothing to dispatch
 			continue
 		}
+		bot.mu.Lock()
+		handlers := bot.handlers
+		bot.mu.Unlock()
 		go func() {
-			for _, h := range bot.handlers {
+			for _, h := range handlers {
 				go h.Handle(bot, msg)
 			}
 		}()
@@ -519,8 +522,14 @@ type Trigger struct {
 	Action func(*Bot, *Message)
 }
 
-// AddTrigger adds a trigger to the bot's handlers
+// AddTrigger adds a trigger to the bot's handlers.
+// It is safe to call while the bot is running,
+// the trigger sees messages that arrive after it was added
 func (bot *Bot) AddTrigger(h Handler) {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	// Only ever appended to, so the snapshots
+	// handleIncomingMessages takes stay valid
 	bot.handlers = append(bot.handlers, h)
 }
 
