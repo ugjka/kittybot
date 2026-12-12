@@ -96,6 +96,26 @@ func (bot *Bot) ReplyMaxSize(m *Message) int {
 	return maxSize
 }
 
+// loggable masks the parameters of commands that carry credentials,
+// so passwords never end up in the logs
+func loggable(line string) string {
+	cmd, params, _ := strings.Cut(line, " ")
+	switch strings.ToUpper(cmd) {
+	case "PASS", "OPER":
+	case "AUTHENTICATE":
+		// the mechanism and the empty payload give nothing away
+		if params == "PLAIN" || params == "+" {
+			return line
+		}
+	default:
+		return line
+	}
+	if params == "" {
+		return line
+	}
+	return cmd + " <redacted>"
+}
+
 // Send any command to the server.
 // A command is one line: anything after a CR, LF or NUL is dropped,
 // so text passed in can't add commands of its own.
@@ -104,6 +124,10 @@ func (bot *Bot) ReplyMaxSize(m *Message) int {
 func (bot *Bot) Send(command string) {
 	if i := strings.IndexAny(command, "\r\n\x00"); i >= 0 {
 		if rest := strings.TrimLeft(command[i:], "\r\n\x00"); rest != "" {
+			if loggable(command[:i]) != command[:i] {
+				// could be the rest of a password
+				rest = "<redacted>"
+			}
 			bot.Error("command had more than one line, sending only the first", "dropped", rest)
 		}
 		command = command[:i]
@@ -115,19 +139,19 @@ func (bot *Bot) Send(command string) {
 	outgoing, done := bot.outgoing, bot.sessionDone
 	bot.mu.Unlock()
 	if outgoing == nil {
-		bot.Debug("not connected, dropping", "raw", command)
+		bot.Debug("not connected, dropping", "raw", loggable(command))
 		return
 	}
 	select {
 	case <-done:
-		bot.Debug("not connected, dropping", "raw", command)
+		bot.Debug("not connected, dropping", "raw", loggable(command))
 		return
 	default:
 	}
 	select {
 	case outgoing <- command:
 	case <-done:
-		bot.Debug("not connected, dropping", "raw", command)
+		bot.Debug("not connected, dropping", "raw", loggable(command))
 	}
 }
 

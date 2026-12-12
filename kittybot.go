@@ -119,6 +119,14 @@ func defaultPrefix(nick string) *ircmsg.Prefix {
 	}
 }
 
+// discardLogger is the default logger, it drops everything.
+// Options can give it a handler or replace it
+func discardLogger() log.Logger {
+	l := log.New()
+	l.SetHandler(log.DiscardHandler())
+	return l
+}
+
 // NewBot creates a new instance of Bot
 func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	// Defaults are set here
@@ -140,6 +148,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 		Channels:          []string{"#test"},
 		Password:          "",
 		prefix:            defaultPrefix(nick),
+		Logger:            discardLogger(),
 		prefixMu:          &sync.RWMutex{},
 		ReplyMessageLimit: 5,
 		ReplyInterval:     time.Second * 10,
@@ -153,10 +162,9 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	if bot.Realname == "" {
 		bot.Realname = bot.Nick
 	}
-	// Discard logs by default
-	bot.Logger = log.New()
-
-	bot.Logger.SetHandler(log.DiscardHandler())
+	if bot.Logger == nil {
+		bot.Logger = discardLogger()
+	}
 	bot.AddTrigger(pingPong)
 	bot.AddTrigger(joinChannels)
 	bot.AddTrigger(getPrefix)
@@ -305,7 +313,7 @@ func (bot *Bot) handleOutgoingMessages(outgoing <-chan string, done <-chan struc
 	ticker := time.NewTicker(time.Second * 30)
 	defer ticker.Stop()
 	send := func(msg string) (err error) {
-		bot.Debug(fmt.Sprintf("[outgoing]-[%s]", bot.Host), "raw", msg)
+		bot.Debug(fmt.Sprintf("[outgoing]-[%s]", bot.Host), "raw", loggable(msg))
 		_, err = fmt.Fprint(bot.con, msg+"\r\n")
 		return err
 	}

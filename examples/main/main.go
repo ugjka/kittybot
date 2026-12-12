@@ -22,16 +22,17 @@ func main() {
 	channels := func(bot *kitty.Bot) {
 		bot.Channels = []string{"#test"}
 	}
-	bot := kitty.NewBot(*serv, *nick, hijackSession, channels)
+	logging := func(bot *kitty.Bot) {
+		// Info and above, use log.StdoutHandler on its own to also
+		// see every line sent and received (Debug)
+		bot.Logger.SetHandler(log.LvlFilterHandler(log.LvlInfo, log.StdoutHandler))
+		// or JSON
+		// bot.Logger.SetHandler(log.StreamHandler(os.Stdout, log.JsonFormat()))
+	}
+	bot := kitty.NewBot(*serv, *nick, hijackSession, channels, logging)
 
 	bot.AddTrigger(sayInfoMessage)
 	bot.AddTrigger(longTrigger)
-	bot.Logger.SetHandler(log.StdoutHandler)
-	// logHandler := log.LvlFilterHandler(log.LvlInfo, log.StdoutHandler)
-	// or
-	// irc.Logger.SetHandler(logHandler)
-	// or
-	// irc.Logger.SetHandler(log.StreamHandler(os.Stdout, log.JsonFormat()))
 
 	// Start up bot (this blocks until we disconnect)
 	bot.Run()

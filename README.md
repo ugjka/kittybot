@@ -126,10 +126,11 @@ the Password field of the Bot struct before calling its Start method.
 
 ## Debugging
 
-Hellabot uses github.com/inconshreveable/log15 for logging.
+KittyBot uses github.com/inconshreveable/log15 for logging.
 See [http://godoc.org/github.com/inconshreveable/log15](http://godoc.org/github.com/inconshreveable/log15)
 
-By default, it discards all logs. To see any logs, give it a better handler.
+By default, it discards all logs. To see any logs, give it a better handler,
+either after NewBot or in an option.
 Example: This would only show INFO level and above logs, logging to STDOUT
 
 ```go
@@ -138,6 +139,10 @@ import log "gopkg.in/inconshreveable/log15.v2"
 logHandler := log.LvlFilterHandler(log.LvlInfo, log.StdoutHandler)
 bot.Logger.SetHandler(logHandler)
 ```
+
+DEBUG level logs every line sent and received. Parameters of PASS, OPER and
+AUTHENTICATE are shown as `<redacted>`, but other text isn't, so if you send
+a password some other way (like to NickServ) it shows up there.
 
 Note: This might be revisited in the future.
 
