@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ugjka/ircmsg"
 )
 
 // scanLines is what splitText used to do for short lines
@@ -88,6 +90,20 @@ func TestCommandsCannotInject(t *testing.T) {
 				t.Errorf("payload %q: sent %q", evil, line)
 			}
 		}
+	}
+}
+
+// The part message used to lose everything after its first word
+func TestPartMessage(t *testing.T) {
+	bot := liveBot()
+	bot.Part("#chan", "see you later")
+	bot.Part("#chan", "")
+	got := sent(bot)
+	if want := []string{"PART #chan :see you later", "PART #chan"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+	if params := ircmsg.ParseMessage(got[0]).Params; !reflect.DeepEqual(params, []string{"#chan", "see you later"}) {
+		t.Errorf("server would read params %q", params)
 	}
 }
 

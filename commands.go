@@ -60,7 +60,12 @@ func (bot *Bot) NoticeMaxSize(who string) int {
 
 // Part a channel
 func (bot *Bot) Part(ch, msg string) {
-	bot.Send("PART " + ch + " " + oneLine.Replace(msg))
+	if msg == "" {
+		bot.Send("PART " + ch)
+		return
+	}
+	// The ':' makes the whole message one parameter, not just its first word
+	bot.Send("PART " + ch + " :" + oneLine.Replace(msg))
 }
 
 // Reply sends a message to where the message came from (user or channel)
