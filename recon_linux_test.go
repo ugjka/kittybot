@@ -87,7 +87,7 @@ func TestHijackSocketUsesOptionNick(t *testing.T) {
 // The bot taking over a session used to carry on with its configured
 // nick, so it missed renames of the nick it really has.
 // Its channels are joined already, but a MOTD line joined them again
-// and fired Joined
+// and fired Joined. A panic in HijackAfterFunc crashed the program
 func TestHijackedSession(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -146,7 +146,11 @@ func TestHijackedSession(t *testing.T) {
 		return old.unixlist != nil
 	})
 
-	bot := NewBot(ln.Addr().String(), "nickbot", fast, ReconOpt())
+	var logs logCapture
+	bot := NewBot(ln.Addr().String(), "nickbot", fast, ReconOpt(), func(b *Bot) {
+		b.Logger.SetHandler(logs.handler())
+		b.HijackAfterFunc = func() { panic("can't restore state") }
+	})
 	done := make(chan struct{})
 	go func() {
 		bot.Run()
@@ -180,10 +184,13 @@ func TestHijackedSession(t *testing.T) {
 		}
 	}
 	select {
-	case <-bot.Joined:
+	case <-bot.JoinedChan():
 		t.Error("Joined fired for a hijacked session")
 	default:
 	}
+	eventually(t, "the HijackAfterFunc panic in the log", func() bool {
+		return strings.Contains(logs.all(), "HijackAfterFunc panicked")
+	})
 	bot.Close()
 	<-done
 	// The old instance used to keep a copy of the connection open

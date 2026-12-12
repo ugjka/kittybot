@@ -64,12 +64,14 @@ type Bot struct {
 	MsgSafetyBuffer bool
 	// HijackAfterFunc executes in its own goroutine after a succesful session hijack
 	// If you need to do something after a hijack
-	// for example, to run some irc commands or to restore some state
+	// for example, to run some irc commands or to restore some state.
+	// A panic in it is logged at Error level and the bot carries on
 	HijackAfterFunc func()
 	// Closed after the bot joins its channels (sends the JOINs).
 	// Once it has fired, Run puts a new one in its place before
 	// returning, so it fires again after a reconnect. It doesn't
-	// fire for a hijacked session, its channels are joined already
+	// fire for a hijacked session, its channels are joined already.
+	// Use JoinedChan to get it while Run may be running
 	Joined chan struct{}
 	// An optional function that connects to an IRC server over plaintext:
 	Dial func(network, addr string) (net.Conn, error)
@@ -422,8 +424,8 @@ func (bot *Bot) Run() (hijacked bool) {
 	bot.wg.Add(1)
 	go bot.startUnixListener()
 
-	if hijack {
-		go bot.HijackAfterFunc()
+	if hijack && bot.HijackAfterFunc != nil {
+		go bot.hijackAfter()
 	}
 
 	// Only register on an initial connection
@@ -613,6 +615,28 @@ func (bot *Bot) replyLimits() (int, time.Duration) {
 		interval = defaultReplyInterval
 	}
 	return limit, interval
+}
+
+// hijackAfter runs HijackAfterFunc, a panic in it
+// is logged instead of crashing the whole program
+func (bot *Bot) hijackAfter() {
+	defer func() {
+		if r := recover(); r != nil {
+			bot.Error("HijackAfterFunc panicked", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	bot.HijackAfterFunc()
+}
+
+// JoinedChan returns the Joined channel of the current session,
+// or of the next one if the last session has ended.
+// It's closed once the bot has joined its channels (sent the JOINs)
+// and stays closed until that session ends. Unlike reading the Joined
+// field, it's safe to call while Run is running in another goroutine
+func (bot *Bot) JoinedChan() <-chan struct{} {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	return bot.Joined
 }
 
 // handle runs one handler on a message. A panic in it, like from
