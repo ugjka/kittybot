@@ -20,7 +20,7 @@ We are at v0.0.X, the API may change without warning!!!
 ```go
 var myTrigger = kitty.Trigger{
     Condition: func(bot *kitty.Bot, m *kitty.Message) bool {
-        return m.From == "ugjka"
+        return m.Command == "PRIVMSG" && m.From == "ugjka"
     },
     Action: func(bot *kitty.Bot, m *kitty.Message) {
         bot.Reply(m, "ugjka said something")
@@ -28,15 +28,12 @@ var myTrigger = kitty.Trigger{
 }
 ```
 
-The trigger makes the bot announce to everyone that something was said in the current channel. Use the code snippet below to make the bot and add the trigger.
+The trigger makes the bot reply whenever ugjka says something, in the channel or in private. Use the code snippet below to make the bot and add the trigger.
 
 ```go
-bot, err := kitty.NewBot("irc.libera.chat:6697","kittybot")
-if err != nil {
-    panic(err)
-}
-bot.AddTrigger(MyTrigger)
-bot.Run() // Blocks until exit
+bot := kitty.NewBot("irc.libera.chat:6667", "kittybot")
+bot.AddTrigger(myTrigger)
+bot.Run() // Blocks until disconnect
 ```
 
 The 'To' field on the message object in triggers will refer to the channel that
@@ -47,9 +44,9 @@ For more example triggers, check the examples directory.
 ## The Message struct
 
 The message struct is primarily what you will be dealing with when building
-triggers or reading from the Incoming channel.
+triggers.
 This is mainly the ircmsg.Message struct with some additions.
-See [https://github.com/ugjka/ircmsg/blob/master/message.go#L221](https://github.com/ugjka/ircmsg/blob/master/message.go#L221)
+See [ircmsg.Message](https://pkg.go.dev/github.com/ugjka/ircmsg#Message)
 
 ```go
  // Message represents a message received from the server
@@ -83,9 +80,22 @@ This allows you to update triggers and other addons without actually logging
 your bot out of the IRC, avoiding the loss of op status and spamming the channel
 with constant join/part messages. To do this, run the program again with
 the same nick and without killing the first program (different nicks won't reuse the same bot instance). The first program will shut down, and the new one
-will take over.
+will take over. The new one needs session hijacking enabled:
 
-\***\*This does not work with SSL connections, because we can't hand over a SSL connections state.\*\***
+```go
+bot := kitty.NewBot("irc.libera.chat:6667", "kittybot", kitty.ReconOpt())
+for !bot.Run() {
+    // disconnected, reconnect after a while
+    time.Sleep(time.Minute)
+}
+// taken over by a newer instance
+```
+
+Run returns true in the program that got taken over, so a reconnect loop like
+this stops there. In the one that took over HijackAfterFunc runs, if you need to
+restore some state.
+
+**This does not work with SSL connections, because we can't hand over an SSL connection's state.**
 
 ## Security
 
@@ -93,36 +103,41 @@ KittyBot supports both SSL and SASL for secure connections to whichever server
 you like. To enable SSL, pass the following option to the NewBot function.
 
 ```go
-sslOptions := func(bot *kitty.Bot) {
+sslOption := func(bot *kitty.Bot) {
     bot.SSL = true
 }
 
-bot, err := kitty.NewBot("irc.libera.chat:6697","kittybot",sslOptions)
-// Handle err as you like
-
-bot.Run() # Blocks until disconnect.
+bot := kitty.NewBot("irc.libera.chat:6697", "kittybot", sslOption)
+bot.Run() // Blocks until disconnect
 ```
 
-To use SASL to authenticate with the server:
+To use SASL to authenticate with the server, as the account named like the bot's nick:
 
 ```go
-saslOption = func(bot *kitty.Bot) {
+bot := kitty.NewBot("irc.libera.chat:6697", "kittybot", sslOption, kitty.SaslAuth("somepassword"))
+bot.Run() // Blocks until disconnect
+```
+
+To log in to another account, set SASLNick and SASLPassword:
+
+```go
+saslOption := func(bot *kitty.Bot) {
     bot.SASL = true
-    bot.Password = "somepassword"
+    bot.SASLNick = "myaccount"
+    bot.SASLPassword = "somepassword"
 }
 
-bot, err := kitty.NewBot("irc.freenode.net:6667", "kittybot", saslOption)
-// Handle err as you like
-
-bot.Run() # Blocks until disconnect.
+bot := kitty.NewBot("irc.libera.chat:6697", "kittybot", sslOption, saslOption)
+bot.Run() // Blocks until disconnect
 ```
 
 Note: SASL does not require SSL but can be used in combination.
 
 ## Passwords
 
-For servers that require passwords in the initial registration, simply set
-the Password field of the Bot struct before calling its Start method.
+For servers that require a password in the initial registration (PASS), set
+the Password field of the Bot struct in an option or before calling Run.
+With SASLNick/SASLPassword set, Password is sent as PASS as well.
 
 ## Debugging
 
@@ -163,9 +178,9 @@ currently being used for:
 
 ## References
 
-[Client Protocol, RFC 2812](http://tools.ietf.org/html/rfc2812)
-[SASL Authentication Documentation](https://tools.ietf.org/html/draft-mitchell-irc-capabilities-01)
-[IRCv3 Documentation](https://ircv3.net/irc/)
+- [Client Protocol, RFC 2812](http://tools.ietf.org/html/rfc2812)
+- [SASL Authentication](https://ircv3.net/specs/extensions/sasl-3.1)
+- [IRCv3 Documentation](https://ircv3.net/irc/)
 
 ## Contributors before the hard fork
 

@@ -1,4 +1,4 @@
-// +build freebsd openbsd dragonfly netbsd darwin solaris illumos
+//go:build freebsd || openbsd || dragonfly || netbsd || darwin || solaris || illumos
 
 package kitty
 

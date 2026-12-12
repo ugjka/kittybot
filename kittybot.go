@@ -81,7 +81,7 @@ type Bot struct {
 	// This bots realname
 	Realname string
 	// Duration to wait between sending of messages to avoid being
-	// kicked by the server for flooding (default 250ms)
+	// kicked by the server for flooding (default 300ms)
 	ThrottleDelay time.Duration
 	// Enable reply flood protection.
 	// It and the limits below are read when Run starts
