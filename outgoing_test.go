@@ -27,25 +27,31 @@ func TestNoStaleLinesAfterReconnect(t *testing.T) {
 			conns <- c
 		}
 	}()
-	lines := func(c net.Conn) <-chan string {
-		ch := make(chan string, 1024)
+	// lineReader reads what the bot sends on one connection
+	type lineReader struct {
+		lines chan string
+		err   error // why reading stopped, set before lines is closed
+	}
+	readLines := func(c net.Conn) *lineReader {
+		r := &lineReader{lines: make(chan string, 1024)}
 		go func() {
 			sc := bufio.NewScanner(c)
 			for sc.Scan() {
-				ch <- sc.Text()
+				r.lines <- sc.Text()
 			}
-			close(ch)
+			r.err = sc.Err()
+			close(r.lines)
 		}()
-		return ch
+		return r
 	}
-	waitFor := func(ch <-chan string, prefix string) []string {
+	waitFor := func(r *lineReader, prefix string) []string {
 		var seen []string
 		timeout := time.After(5 * time.Second)
 		for {
 			select {
-			case l, ok := <-ch:
+			case l, ok := <-r.lines:
 				if !ok {
-					t.Fatalf("connection closed waiting for %q, got %q", prefix, seen)
+					t.Fatalf("connection closed waiting for %q (read error: %v), got %q", prefix, r.err, seen)
 				}
 				seen = append(seen, l)
 				if strings.HasPrefix(l, prefix) {
@@ -75,7 +81,7 @@ func TestNoStaleLinesAfterReconnect(t *testing.T) {
 	}()
 
 	c1 := <-conns
-	in1 := lines(c1)
+	in1 := readLines(c1)
 	waitFor(in1, "NICK")
 	c1.Write([]byte(":alice!a@h PRIVMSG #chan :!flood\r\n"))
 	waitFor(in1, "PRIVMSG #chan :reply 2 ")
@@ -96,7 +102,7 @@ func TestNoStaleLinesAfterReconnect(t *testing.T) {
 		runDone <- struct{}{}
 	}()
 	c2 := <-conns
-	in2 := lines(c2)
+	in2 := readLines(c2)
 	seen := waitFor(in2, "NICK")
 	if seen[0] != "CAP LS" {
 		t.Errorf("first line on the new connection is %q, want CAP LS", seen[0])

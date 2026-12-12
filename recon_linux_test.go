@@ -21,9 +21,11 @@ func TestNoHijackListenerForNonTCPConn(t *testing.T) {
 	}
 	defer ln.Close()
 	joined := make(chan struct{})
+	readErr := make(chan error, 1)
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
+			readErr <- err
 			return
 		}
 		defer c.Close()
@@ -36,6 +38,7 @@ func TestNoHijackListenerForNonTCPConn(t *testing.T) {
 				close(joined)
 			}
 		}
+		readErr <- sc.Err()
 	}()
 	bot := NewBot(ln.Addr().String(), "wrapbot", func(b *Bot) {
 		b.ThrottleDelay = time.Millisecond
@@ -54,6 +57,8 @@ func TestNoHijackListenerForNonTCPConn(t *testing.T) {
 	}()
 	select {
 	case <-joined:
+	case err := <-readErr:
+		t.Fatalf("connection ended before the bot joined (read error: %v)", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("bot never registered")
 	}
