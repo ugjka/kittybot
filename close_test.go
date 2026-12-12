@@ -100,6 +100,55 @@ func TestCloseWithoutConnection(t *testing.T) {
 	NewBot("127.0.0.1:1", "closenocon").Close()
 }
 
+// Close() while Run() keeps reconnecting used to race with
+// reset() replacing closeOnce, run with -race
+func TestCloseDuringReconnects(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Write([]byte("ERROR :Closing Link (Throttled: Reconnecting too fast)\r\n"))
+			c.Close()
+		}
+	}()
+	bot := NewBot(ln.Addr().String(), "reconnbot", func(b *Bot) { b.ThrottleDelay = time.Millisecond })
+	stop := make(chan struct{})
+	closerDone := make(chan struct{})
+	go func() {
+		defer close(closerDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				bot.Close()
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		done := make(chan struct{})
+		go func() {
+			bot.Run()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("run %d: Run() did not return", i)
+		}
+	}
+	close(stop)
+	<-closerDone
+}
+
 // Rejoining after a reconnect used to race on resetting joinOnce
 // while the last session's join trigger was finishing, run with -race
 func TestRejoinAfterReconnect(t *testing.T) {
