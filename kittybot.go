@@ -711,8 +711,9 @@ type Message struct {
 // parseMessage takes a string and attempts to create a Message struct.
 // Returns nil if the Message is invalid.
 func parseMessage(raw string) (m *Message) {
-	// ircmsg.ParseMessage panics on some malformed lines (e.g. "@a "),
-	// one bad line from the server must not take the whole bot down
+	// ircmsg v0.0.3 and older panicked on some malformed lines (e.g. "@a ").
+	// Kept as a safety net: one bad line from the server must not take the
+	// whole bot down
 	defer func() {
 		if recover() != nil {
 			m = nil
