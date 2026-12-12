@@ -43,8 +43,15 @@ func (c *ircCaps) isSaslAuth(m *Message) bool {
 	return (m.Command == "AUTHENTICATE" && m.Param(0) == "+")
 }
 
+// Every numeric that ends a SASL attempt, successful or not:
+// 902 ERR_NICKLOCKED, 903 RPL_SASLSUCCESS, 904 ERR_SASLFAIL,
+// 905 ERR_SASLTOOLONG, 906 ERR_SASLABORTED, 907 ERR_SASLALREADY
 func (c *ircCaps) isSaslFinished(m *Message) bool {
-	return m.Command == "903" || m.Command == "904"
+	switch m.Command {
+	case "902", "903", "904", "905", "906", "907":
+		return true
+	}
+	return false
 }
 
 func (c *ircCaps) isCapLS(m *Message) bool {
@@ -55,6 +62,10 @@ func (c *ircCaps) isCapACK(m *Message) bool {
 	return m.Command == "CAP" && m.Param(1) == "ACK"
 }
 
+func (c *ircCaps) isCapNAK(m *Message) bool {
+	return m.Command == "CAP" && m.Param(1) == "NAK"
+}
+
 func (c *ircCaps) Handle(bot *Bot, m *Message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -62,43 +73,80 @@ func (c *ircCaps) Handle(bot *Bot, m *Message) {
 		return
 	}
 
-	if c.isCapLS(m) {
-		for _, cap := range strings.Split(m.Content, " ") {
+	switch {
+	case c.isCapLS(m):
+		for _, cap := range strings.Fields(m.Content) {
+			// present, but only enabled once the server ACKs it
+			c.capsEnabled[cap] = false
 			if _, ok := allowedCAPs[cap]; ok {
-				c.capsEnabled[cap] = true
 				c.caps = append(c.caps, cap)
-			} else {
-				c.capsEnabled[cap] = false
 			}
 		}
+		if len(c.caps) == 0 {
+			// nothing we want, an empty CAP REQ might never be answered
+			c.end(bot)
+			return
+		}
 		bot.Send("CAP REQ :" + strings.Join(c.caps, " "))
-	}
 
-	if c.isCapACK(m) {
+	case c.isCapACK(m):
 		bot.Info("ircv3", "capabilities", m.Content)
-		if c.saslOn && strings.Contains(m.Content, "sasl") {
+		for _, cap := range strings.Fields(m.Content) {
+			if strings.HasPrefix(cap, "-") {
+				c.capsEnabled[cap[1:]] = false
+			} else {
+				c.capsEnabled[cap] = true
+			}
+		}
+		if c.saslOn && c.capsEnabled[CapSASL] {
 			bot.Debug("recieved sasl ack")
 			bot.Send("AUTHENTICATE PLAIN")
 		} else {
-			if c.saslOn {
-				bot.Crit("sasl not supported")
-			}
-			bot.Send("CAP END")
-			c.done = true
+			c.end(bot)
 		}
-	}
 
-	if c.isSaslAuth(m) {
+	case c.isCapNAK(m):
+		// The whole request got rejected, nothing was enabled
+		bot.Error("ircv3 capability request rejected", "capabilities", m.Content)
+		c.end(bot)
+
+	case c.isSaslAuth(m):
 		bot.Debug("got auth message")
 		out := bytes.Join([][]byte{[]byte(c.saslUser), []byte(c.saslUser), []byte(c.saslPass)}, []byte{0})
-		encpass := base64.StdEncoding.EncodeToString(out)
-		bot.Send("AUTHENTICATE " + encpass)
-	}
+		for _, line := range authenticateLines(base64.StdEncoding.EncodeToString(out)) {
+			bot.Send(line)
+		}
 
-	if c.isSaslFinished(m) {
-		bot.Send("CAP END")
-		c.done = true
+	case c.isSaslFinished(m):
+		c.end(bot)
 	}
+}
+
+// end finishes capability negotiation,
+// the server holds our registration until CAP END
+func (c *ircCaps) end(bot *Bot) {
+	if c.saslOn && !c.capsEnabled[CapSASL] {
+		bot.Crit("sasl not supported")
+	}
+	bot.Send("CAP END")
+	c.done = true
+}
+
+// authenticateLines splits a base64 SASL payload into AUTHENTICATE
+// lines of at most 400 bytes, if the last line is exactly 400 bytes
+// (or there is no payload) a final "AUTHENTICATE +" ends it
+// ref: https://ircv3.net/specs/extensions/sasl-3.1#the-authenticate-command
+func authenticateLines(payload string) []string {
+	const chunk = 400
+	var lines []string
+	for len(payload) >= chunk {
+		lines = append(lines, "AUTHENTICATE "+payload[:chunk])
+		payload = payload[chunk:]
+	}
+	if payload == "" {
+		payload = "+"
+	}
+	return append(lines, "AUTHENTICATE "+payload)
 }
 
 // Capabilities we can deal with
