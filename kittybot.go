@@ -44,7 +44,9 @@ type Bot struct {
 	closing bool
 	// Log15 loggger
 	log.Logger
-	joinOnce  sync.Once
+	// A new one for every session, so a join trigger still running
+	// from the last session never shares it, guarded by mu
+	joinOnce  *sync.Once
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 	// IRC CAPS and
@@ -119,6 +121,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	// Defaults are set here
 	bot := Bot{
 		started:         time.Now(),
+		joinOnce:        &sync.Once{},
 		unixastr:        fmt.Sprintf("@%s-%s/bot", host, nick),
 		unixsock:        fmt.Sprintf("/tmp/%s-%s-bot.sock", host, nick),
 		Host:            host,
@@ -493,7 +496,7 @@ func (bot *Bot) Uptime() string {
 func (bot *Bot) reset() {
 	// These need to be reset on each run
 	bot.mu.Lock()
-	bot.joinOnce = sync.Once{}
+	bot.joinOnce = &sync.Once{}
 	bot.closeOnce = sync.Once{}
 	bot.closing = false
 	// Drop the previous session's listener and connection,

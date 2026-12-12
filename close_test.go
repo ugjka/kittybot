@@ -1,8 +1,11 @@
 package kitty
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,4 +98,74 @@ func TestCloseWhileConnecting(t *testing.T) {
 
 func TestCloseWithoutConnection(t *testing.T) {
 	NewBot("127.0.0.1:1", "closenocon").Close()
+}
+
+// Rejoining after a reconnect used to race on resetting joinOnce
+// while the last session's join trigger was finishing, run with -race
+func TestRejoinAfterReconnect(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conns := make(chan net.Conn, 2)
+	joined := make(chan struct{}, 2)
+	readErr := make(chan error, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns <- c
+			go func() {
+				sc := bufio.NewScanner(c)
+				for sc.Scan() {
+					switch {
+					case strings.HasPrefix(sc.Text(), "NICK"):
+						c.Write([]byte(":srv 001 joinbot :Welcome\r\n"))
+					case sc.Text() == "JOIN #test":
+						joined <- struct{}{}
+					}
+				}
+				// closing it ourselves is expected
+				if err := sc.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+					readErr <- err
+				}
+			}()
+		}
+	}()
+	waitJoin := func(session int) {
+		select {
+		case <-joined:
+		case err := <-readErr:
+			t.Fatalf("session %d: read error before the bot joined: %v", session, err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("session %d: bot never joined", session)
+		}
+	}
+
+	bot := NewBot(ln.Addr().String(), "joinbot", func(b *Bot) { b.ThrottleDelay = time.Millisecond })
+	runDone := make(chan struct{}, 2)
+	run := func() {
+		go func() {
+			bot.Run()
+			runDone <- struct{}{}
+		}()
+	}
+
+	run()
+	c1 := <-conns
+	waitJoin(1)
+	c1.Close()
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Run() did not return")
+	}
+
+	run() // reconnect, the bot must join again
+	waitJoin(2)
+	bot.Close()
+	<-runDone
 }

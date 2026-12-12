@@ -25,7 +25,10 @@ var joinChannels = Trigger{
 		return m.Command == "001" || m.Command == "372"
 	},
 	Action: func(bot *Bot, m *Message) {
-		bot.joinOnce.Do(func() {
+		bot.mu.Lock()
+		once := bot.joinOnce
+		bot.mu.Unlock()
+		once.Do(func() {
 			for _, channel := range bot.Channels {
 				splitchan := strings.SplitN(channel, ":", 2)
 				bot.Info("joining", "splitchan", splitchan)
