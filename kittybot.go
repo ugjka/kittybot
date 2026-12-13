@@ -43,8 +43,9 @@ type Bot struct {
 	// Set when the current session starts closing.
 	// con, outgoing, sessionDone, unixlist, closing and handlers are guarded by mu
 	closing bool
-	// Stops the connection attempt in progress, guarded by mu
-	cancelDial context.CancelFunc
+	// Stops the connection attempt in progress, dialing or taking over
+	// a session, guarded by mu
+	cancelDial func()
 	// Set while the incoming reader stops for a handover, guarded by mu
 	pause *readerPause
 	// The start of a line the instance we took the session over from
@@ -98,6 +99,8 @@ type Bot struct {
 	nickState nickState
 	// How often to ask for Nick back after registering with another nick
 	regainNickInterval time.Duration
+	// How long the instance we take the session over from has to hand it over
+	hijackTimeout time.Duration
 	// This bots realname
 	Realname string
 	// Duration to wait between sending of messages to avoid being
@@ -124,6 +127,11 @@ type Bot struct {
 	// aren't limited, guarded by mu
 	limiter *rateLimiter
 }
+
+// defaultHijackTimeout is how long the instance we take the session over
+// from has to hand it over. It takes milliseconds, unless that instance is
+// frozen: stopped with Ctrl-Z, at a breakpoint, in a paused container
+const defaultHijackTimeout = 10 * time.Second
 
 // Default reply limits: 5 messages per 10 seconds
 const (
@@ -194,6 +202,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 		option(&bot)
 	}
 	bot.regainNickInterval = defaultRegainNickInterval
+	bot.hijackTimeout = defaultHijackTimeout
 	// Options may have changed Nick
 	bot.nick = bot.Nick
 	bot.prefix = defaultPrefix(bot.Nick)
@@ -261,13 +270,9 @@ func (bot *Bot) connect(host string) error {
 	bot.Debug("connecting")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	bot.mu.Lock()
-	if bot.closing {
-		bot.mu.Unlock()
+	if !bot.setCancelDial(cancel) {
 		return errClosedWhileConnecting
 	}
-	bot.cancelDial = cancel
-	bot.mu.Unlock()
 
 	con, err := bot.dial(ctx, host)
 	if err != nil {
@@ -280,6 +285,18 @@ func (bot *Bot) connect(host string) error {
 		return errClosedWhileConnecting
 	}
 	return nil
+}
+
+// setCancelDial sets how Close() stops the connection attempt in progress,
+// unless the bot is closing already, then it returns false
+func (bot *Bot) setCancelDial(cancel func()) bool {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	if bot.closing {
+		return false
+	}
+	bot.cancelDial = cancel
+	return true
 }
 
 // dial connects with Dial or DialTLS if set. Otherwise connecting, the TLS

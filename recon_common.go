@@ -4,8 +4,11 @@ package kitty
 
 import (
 	"errors"
+	"io"
 	"net"
+	"os"
 	"syscall"
+	"time"
 
 	"github.com/ftrvxmtrx/fd"
 )
@@ -113,20 +116,28 @@ func (bot *Bot) hijackSession() bool {
 		return false
 	}
 	defer con.Close()
-	files, err := fd.Get(con.(*net.UnixConn), 1, nil)
-	for _, f := range files {
-		defer f.Close()
-	}
-	if err == nil && len(files) == 0 {
-		err = errNoConnection
-	}
-	if err != nil {
-		bot.Error("session hijack failed, connecting anew", "err", err)
+	// Close() stops waiting for the other instance
+	if !bot.setCancelDial(func() { con.Close() }) {
 		return false
 	}
-	netcon, err := net.FileConn(files[0])
+	defer func() {
+		bot.mu.Lock()
+		bot.cancelDial = nil
+		bot.mu.Unlock()
+	}()
+	// The other instance accepts and hands over in milliseconds. One
+	// that's frozen never does, though connecting to it works: the
+	// kernel queues the connection without it
+	con.SetDeadline(time.Now().Add(bot.hijackTimeout))
+	file, err := receiveFile(con.(*net.UnixConn))
 	if err != nil {
-		bot.Error("session hijack failed, connecting anew", "err", err)
+		bot.hijackFailed(err)
+		return false
+	}
+	defer file.Close()
+	netcon, err := net.FileConn(file)
+	if err != nil {
+		bot.hijackFailed(err)
 		return false
 	}
 
@@ -136,7 +147,7 @@ func (bot *Bot) hijackSession() bool {
 	if err != nil {
 		// Without the state we can't carry on with the session
 		netcon.Close()
-		bot.Error("session hijack failed, connecting anew", "err", err)
+		bot.hijackFailed(err)
 		return false
 	}
 	if !bot.setCon(netcon) {
@@ -148,4 +159,53 @@ func (bot *Bot) hijackSession() bool {
 	bot.mu.Unlock()
 	bot.reconnecting = true
 	return true
+}
+
+// receiveFile receives the connection's fd as fd.Put sends it, on a byte
+// of its own. fd.Get would wait in a recvmsg of its own, on a blocking
+// copy of con's fd, where neither con's deadline nor Close() stops it
+func receiveFile(con *net.UnixConn) (*os.File, error) {
+	b := make([]byte, 1)
+	oob := make([]byte, syscall.CmsgSpace(4))
+	_, oobn, _, _, err := con.ReadMsgUnix(b, oob)
+	if errors.Is(err, io.EOF) {
+		return nil, errNoConnection
+	}
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		return nil, err
+	}
+	var fds []int
+	for i := range msgs {
+		got, err := syscall.ParseUnixRights(&msgs[i])
+		if err == nil {
+			fds = append(fds, got...)
+		}
+	}
+	if len(fds) == 0 {
+		return nil, errNoConnection
+	}
+	for _, extra := range fds[1:] {
+		syscall.Close(extra)
+	}
+	return os.NewFile(uintptr(fds[0]), "hijacked connection"), nil
+}
+
+// hijackFailed logs why taking over the session failed, Run connects anew
+// after it. Not if Close() stopped it
+func (bot *Bot) hijackFailed(err error) {
+	bot.mu.Lock()
+	closing := bot.closing
+	bot.mu.Unlock()
+	switch {
+	case closing:
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		bot.Error("session hijack failed, connecting anew", "err", err,
+			"why", "the other instance didn't hand over its session in time, is it stopped?")
+	default:
+		bot.Error("session hijack failed, connecting anew", "err", err)
+	}
 }

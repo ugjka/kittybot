@@ -320,9 +320,11 @@ func TestFailedHijackConnectsAnew(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pass bool // pass a connection, then close without the state
+		hold bool // and keep the socket open, frozen
 	}{
-		{"no connection", false},
-		{"no state", true},
+		{"no connection", false, false},
+		{"no state", true, false},
+		{"frozen after the connection", true, true},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
@@ -355,6 +357,9 @@ func TestFailedHijackConnectsAnew(t *testing.T) {
 				b.ThrottleDelay = time.Millisecond
 				b.Logger.SetHandler(logs.handler())
 			})
+			bot.hijackTimeout = 300 * time.Millisecond
+			frozen := make(chan struct{})
+			defer close(frozen)
 			// The instance we hijack from, failing
 			old, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
 			if err != nil {
@@ -381,6 +386,9 @@ func TestFailedHijackConnectsAnew(t *testing.T) {
 				}
 				defer f.Close()
 				fd.Put(con, f)
+				if tc.hold {
+					<-frozen
+				}
 			}()
 			done := make(chan struct{})
 			go func() {
@@ -617,5 +625,113 @@ func TestSSLWithReconOptConnects(t *testing.T) {
 	}
 	if !strings.Contains(logs.all(), "session hijacking doesn't work with ssl, connecting without it") {
 		t.Error("ignoring ReconOpt wasn't logged")
+	}
+}
+
+// A server that records the lines it gets, for the frozen instance tests
+func lineServer(t *testing.T) (addr string, lines <-chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	out := make(chan string, 64)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				sc := bufio.NewScanner(c)
+				for sc.Scan() {
+					out <- sc.Text()
+				}
+				if err := sc.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+					out <- readErrorLine + err.Error()
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), out
+}
+
+// Connecting to the socket of an instance that's frozen (stopped with
+// Ctrl-Z, at a breakpoint) works, the kernel queues the connection. Then
+// waiting for the session it never hands over kept Run from ever
+// connecting
+func TestHijackFrozenInstance(t *testing.T) {
+	addr, lines := lineServer(t)
+	var logs logCapture
+	bot := NewBot(addr, "frozenbot", ReconOpt(), func(b *Bot) {
+		b.ThrottleDelay = time.Millisecond
+		b.Logger.SetHandler(logs.handler())
+	})
+	bot.hijackTimeout = 300 * time.Millisecond
+	// Listens, never accepts
+	old, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	done := make(chan struct{})
+	go func() {
+		bot.Run()
+		close(done)
+	}()
+	waitFor(t, lines, "NICK frozenbot")
+	if !strings.Contains(logs.all(), "is it stopped?") {
+		t.Errorf("the timeout wasn't logged, logs:\n%s", logs.all())
+	}
+	bot.Close()
+	<-done
+}
+
+// Close() while waiting for a frozen instance must stop the bot
+func TestCloseStopsHijack(t *testing.T) {
+	addr, lines := lineServer(t)
+	var logs logCapture
+	bot := NewBot(addr, "frozenbot", ReconOpt(), func(b *Bot) {
+		b.Logger.SetHandler(logs.handler())
+	})
+	// Accepts, never hands over
+	old, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	accepted := make(chan *net.UnixConn, 1)
+	go func() {
+		c, err := old.AcceptUnix()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		bot.Run()
+		close(done)
+	}()
+	select {
+	case c := <-accepted:
+		defer c.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bot never tried to take over the session")
+	}
+	bot.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run() kept waiting for the frozen instance after Close()")
+	}
+	select {
+	case l := <-lines:
+		t.Errorf("connected after Close(), the server got %q", l)
+	default:
+	}
+	if strings.Contains(logs.all(), "session hijack failed") {
+		t.Errorf("Close() was logged as a failed hijack, logs:\n%s", logs.all())
 	}
 }
