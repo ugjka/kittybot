@@ -134,6 +134,30 @@ func TestAltNickGivesUp(t *testing.T) {
 	}
 }
 
+// Servers with nick delay answer 437 for a nick that was in use moments ago,
+// which used to leave the bot unregistered just like a 433 did
+func TestAltNickWhenDelayed(t *testing.T) {
+	var logs logCapture
+	bot := registeringBot("kb", &logs)
+	t.Cleanup(func() { close(bot.sessionDone) }) // stops asking for kb back
+	expectSent(t, feedNick(bot, ":srv 437 * kb :Nick/channel is temporarily unavailable"), "NICK kb_")
+	expectSent(t, feedNick(bot, ":srv 001 kb_ :Welcome"))
+	if got := bot.getNick(); got != "kb_" {
+		t.Errorf("bot tracks nick %q, want kb_", got)
+	}
+	// still held when we ask for it back, and a channel held after a split
+	expectSent(t, feedNick(bot, ":srv 437 kb_ kb :Nick/channel is temporarily unavailable"))
+	expectSent(t, feedNick(bot, ":srv 437 kb_ #chan :Nick/channel is temporarily unavailable"))
+	if strings.Contains(logs.all(), "nick change error") {
+		t.Error("a 437 for our own nick or a channel was logged as a nick change error")
+	}
+	// a nick change to a held nick is one
+	expectSent(t, feedNick(bot, ":srv 437 kb_ other :Nick/channel is temporarily unavailable"))
+	if !strings.Contains(logs.all(), "nick change error") {
+		t.Error("437 for a nick change after registration wasn't logged")
+	}
+}
+
 // Nick errors in a registered session are left to the error log as before,
 // also in a session taken over from another instance
 func TestNickErrorAfterRegistration(t *testing.T) {

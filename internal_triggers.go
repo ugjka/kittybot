@@ -112,7 +112,8 @@ var setNick = Trigger{
 var nickError = Trigger{
 	Condition: func(bot *Bot, m *Message) bool {
 		return m.Command == "436" || m.Command == "433" ||
-			m.Command == "432" || m.Command == "431" || m.Command == "400"
+			m.Command == "432" || m.Command == "431" || m.Command == "400" ||
+			nickDelayed(m)
 	},
 	Action: func(bot *Bot, m *Message) {
 		if bot.handleNickInUse(m) {

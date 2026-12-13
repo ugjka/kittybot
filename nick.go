@@ -7,9 +7,10 @@ import (
 )
 
 // When our nick is taken while we register (say, our last connection is
-// still on the server after a network drop) the server never welcomes us
-// and drops us after a while. So we register with another nick (nick_,
-// nick_2, ...) and keep asking for ours back
+// still on the server after a network drop), or held by the server's nick
+// delay, the server never welcomes us and drops us after a while. So we
+// register with another nick (nick_, nick_2, ...) and keep asking for ours
+// back
 
 // maxNickAttempts is how many other nicks we try while registering
 const maxNickAttempts = 10
@@ -32,11 +33,20 @@ type nickState struct {
 	alt string
 }
 
+// nickDelayed reports whether m is a 437 for a nick: servers with nick
+// delay (RFC 2812) send it for a nick that was in use moments ago, say by
+// our last connection before a network drop. They also send it for a
+// channel held after a split, which is no nick error
+func nickDelayed(m *Message) bool {
+	p := m.Param(1)
+	return m.Command == "437" && p != "" && strings.IndexByte("#&+!", p[0]) < 0
+}
+
 // handleNickInUse picks another nick when ours is taken while we register,
 // and keeps failed attempts to get our nick back out of the error log.
 // It returns false for nick errors it leaves to the caller
 func (bot *Bot) handleNickInUse(m *Message) bool {
-	inUse := m.Command == "433" || m.Command == "436"
+	inUse := m.Command == "433" || m.Command == "436" || nickDelayed(m)
 	bot.mu.Lock()
 	st := &bot.nickState
 	if st.registered {
