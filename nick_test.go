@@ -2,6 +2,7 @@ package kitty
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -29,6 +30,10 @@ func nickServer(t *testing.T, respond func(c net.Conn, line string)) (addr strin
 		for sc.Scan() {
 			respond(c, sc.Text())
 			l <- sc.Text()
+		}
+		// waitFor fails on it
+		if err := sc.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+			l <- readErrorLine + err.Error()
 		}
 	}()
 	return ln.Addr().String(), l
