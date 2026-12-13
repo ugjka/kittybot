@@ -3,15 +3,11 @@
 package kitty
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"syscall"
 
 	"github.com/ftrvxmtrx/fd"
-	"github.com/ugjka/ircmsg"
 )
 
 // Unix domain socket address for other Unixes
@@ -65,12 +61,8 @@ func (bot *Bot) startUnixListener() {
 		panic(err)
 	}
 
-	// Send own prefix and CAPs
-	_, err = io.WriteString(con, bot.Prefix().String()+"\n")
-	if err != nil {
-		panic(err)
-	}
-	err = json.NewEncoder(con).Encode(bot.capHandler.enabled())
+	// Send own prefix, CAPs and nick state
+	err = bot.writeHandover(con)
 	if err != nil {
 		panic(err)
 	}
@@ -97,24 +89,15 @@ func (bot *Bot) hijackSession() bool {
 		panic(err)
 	}
 
-	// Read the reminder which should be our prefix and CAPs
-	sc := bufio.NewScanner(con)
-	if !sc.Scan() {
-		panic(sc.Err())
-	}
-	prefix := ircmsg.ParsePrefix(sc.Text())
-	if !sc.Scan() {
-		panic(sc.Err())
-	}
-	caps := make(map[string]bool)
-	err = json.Unmarshal(sc.Bytes(), &caps)
+	// Read the reminder which should be our prefix, CAPs and nick state
+	prefix, caps, nh, err := readHandover(con)
 	if err != nil {
 		panic(err)
 	}
 	if !bot.setCon(netcon) {
 		return false
 	}
-	bot.restoreSession(prefix, caps)
+	bot.restoreSession(prefix, caps, nh)
 	bot.reconnecting = true
 	return true
 }

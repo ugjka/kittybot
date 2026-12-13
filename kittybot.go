@@ -589,16 +589,26 @@ func (bot *Bot) reset() {
 	bot.capHandler.reset()
 }
 
-// restoreSession carries on as the instance we hijacked from:
-// its nick, prefix and enabled capabilities
-func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool) {
+// restoreSession carries on as the instance we hijacked from: its nick,
+// prefix and enabled capabilities, and asking for our nick back if it was
+func (bot *Bot) restoreSession(prefix *ircmsg.Prefix, caps map[string]bool, nh nickHandover) {
 	bot.mu.Lock()
 	bot.nick = prefix.Name
 	// The session is registered already, a nick error in it
 	// isn't one to pick another nick for
 	bot.nickState.registered = true
+	bot.nickState.limit = nh.Limit
+	alt := ""
+	if nh.Alt != "" && nh.Alt == prefix.Name {
+		alt = nh.Alt
+		bot.nickState.alt = alt
+	}
+	done := bot.sessionDone
 	once := bot.joinOnce
 	bot.mu.Unlock()
+	if alt != "" {
+		go bot.regainNick(alt, done)
+	}
 	// The channels are joined already, so never join them
 	// (or fire Joined) again in this session, like on a 372
 	once.Do(func() {})

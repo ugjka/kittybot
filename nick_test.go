@@ -210,7 +210,7 @@ func TestNickErrorAfterRegistration(t *testing.T) {
 
 	var hlogs logCapture
 	bot = registeringBot("kb", &hlogs)
-	bot.restoreSession(&ircmsg.Prefix{Name: "kb", User: "~kb", Host: "h"}, map[string]bool{})
+	bot.restoreSession(&ircmsg.Prefix{Name: "kb", User: "~kb", Host: "h"}, map[string]bool{}, nickHandover{})
 	expectSent(t, feedNick(bot, ":srv 433 kb other :Nickname is already in use"))
 	if !strings.Contains(hlogs.all(), "nick change error") {
 		t.Error("433 in a taken over session wasn't logged")

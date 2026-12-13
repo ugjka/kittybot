@@ -203,3 +203,67 @@ func TestHijackedSession(t *testing.T) {
 		t.Error("the connection stayed open after the new instance closed it")
 	}
 }
+
+// A bot that took over a session on another nick (nick_) used to stay
+// on it, as asking for its own nick back ended with the old instance
+func TestHijackedSessionAsksForNick(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := make(chan net.Conn, 1)
+	lines := make(chan string, 64)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		srv <- c
+		sc := bufio.NewScanner(c)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		if err := sc.Err(); err != nil {
+			lines <- readErrorLine + err.Error()
+		}
+	}()
+	fast := func(b *Bot) { b.ThrottleDelay = time.Millisecond }
+
+	old := NewBot(ln.Addr().String(), "rgbot", fast)
+	old.regainNickInterval = time.Hour
+	oldDone := make(chan bool, 1)
+	go func() { oldDone <- old.Run() }()
+	waitFor(t, lines, "NICK rgbot")
+	c := <-srv
+	defer c.Close()
+	c.Write([]byte(":srv 433 * rgbot :Nickname is already in use\r\n"))
+	waitFor(t, lines, "NICK rgbot_")
+	c.Write([]byte(":srv 001 rgbot_ :Welcome\r\n"))
+	eventually(t, "the old instance registered and taking hijacks", func() bool {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		return old.nickState.registered && old.unixlist != nil
+	})
+
+	bot := NewBot(ln.Addr().String(), "rgbot", fast, ReconOpt())
+	bot.regainNickInterval = 20 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		bot.Run()
+		close(done)
+	}()
+	select {
+	case hijacked := <-oldDone:
+		if !hijacked {
+			t.Fatal("old instance stopped without being hijacked")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session was never hijacked")
+	}
+	waitFor(t, lines, "NICK rgbot")
+	c.Write([]byte(":rgbot_!~rg@203.0.113.5 NICK :rgbot\r\n"))
+	eventually(t, "the nick back", func() bool { return bot.getNick() == "rgbot" })
+	bot.Close()
+	<-done
+}
