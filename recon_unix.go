@@ -5,9 +5,9 @@ package kitty
 import (
 	"fmt"
 	"net"
+	"os"
+	"sync"
 	"syscall"
-
-	"github.com/ftrvxmtrx/fd"
 )
 
 // Unix domain socket address for other Unixes
@@ -15,89 +15,48 @@ func (bot *Bot) unixSockPath() string {
 	return fmt.Sprintf("/tmp/%s-%s-bot.sock", bot.Host, bot.Nick)
 }
 
-// startUnixListener starts up a unix domain socket listener for reconnects to
-// be sent through
-func (bot *Bot) startUnixListener() {
-	defer bot.wg.Done()
-	// Only a plain TCP connection can be handed over (not TLS
-	// or a wrapped conn from a custom Dial), so don't offer one
-	tcpCon, ok := bot.con.(*net.TCPConn)
-	if !ok {
-		bot.Debug("not listening for session hijacks, only plain tcp connections can be handed over")
-		return
-	}
-	unaddr, err := net.ResolveUnixAddr("unix", bot.unixSockPath())
-	if err != nil {
-		panic(err)
-	}
-
-	// Unlink the socket so we don't have to worry about removing it
-	// We can ignore any error here
-	syscall.Unlink(bot.unixSockPath())
-
-	list, err := net.ListenUnix("unix", unaddr)
-	if err != nil {
-		panic(err)
-	}
-	if !bot.setUnixListener(list) {
-		return
-	}
-	con, err := list.AcceptUnix()
-	if err != nil {
-		return
-	}
-	defer con.Close()
-	list.Close()
-
-	fi, err := tcpCon.File()
-	if err != nil {
-		panic(err)
-	}
-	// A duplicate of the connection's fd, keeping it would keep
-	// the connection open after the new instance closes it
-	defer fi.Close()
-	err = fd.Put(con, fi)
-	if err != nil {
-		panic(err)
-	}
-
-	// Send own prefix, CAPs and nick state
-	err = bot.writeHandover(con)
-	if err != nil {
-		panic(err)
-	}
-	bot.close("", nil)
-	bot.hijacked = true
+// The instance listening on the socket holds a lock on this file
+func (bot *Bot) unixLockPath() string {
+	return fmt.Sprintf("/tmp/%s-%s-bot.lock", bot.Host, bot.Nick)
 }
 
-// Attempt to hijack session previously running bot
-func (bot *Bot) hijackSession() bool {
-	con, err := net.Dial("unix", bot.unixSockPath())
+// listenHijack listens for an instance that hijacks our session. A socket
+// file stays behind when its instance is gone, and only the lock tells
+// that from one in use: without it we'd take over the socket of another
+// instance of this bot that's running. unlock releases the lock.
+// The lock is an fcntl one (Solaris has no flock), so it doesn't keep
+// out another bot with the same host and nick in this process
+func (bot *Bot) listenHijack() (*net.UnixListener, func(), error) {
+	lock, err := os.OpenFile(bot.unixLockPath(), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
-		bot.Info("Couldnt restablish connection, no prior bot.", "err", err)
-		return false
+		return nil, nil, err
 	}
-	defer con.Close()
-	ncon, err := fd.Get(con.(*net.UnixConn), 1, nil)
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+	err = syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, &lk)
 	if err != nil {
-		panic(err)
+		lock.Close()
+		return nil, nil, fmt.Errorf("%s is locked: %w", bot.unixLockPath(), err)
 	}
-	defer ncon[0].Close()
+	var once sync.Once
+	unlock := func() { once.Do(func() { lock.Close() }) }
 
-	netcon, err := net.FileConn(ncon[0])
-	if err != nil {
-		panic(err)
-	}
+	// Left behind by an instance that's gone, we can ignore any error here
+	syscall.Unlink(bot.unixSockPath())
 
-	// Read the reminder which should be our prefix, CAPs and nick state
-	prefix, caps, nh, err := readHandover(con)
+	unaddr, err := net.ResolveUnixAddr("unix", bot.unixSockPath())
 	if err != nil {
-		panic(err)
+		unlock()
+		return nil, nil, err
 	}
-	if !bot.setCon(netcon) {
-		return false
+	list, err := net.ListenUnix("unix", unaddr)
+	if err != nil {
+		unlock()
+		return nil, nil, err
 	}
-	bot.restoreSession(prefix, caps, nh)
-	bot.reconnecting = true
-	return true
+	return list, unlock, nil
+}
+
+// dialHijack connects to the instance whose session we hijack
+func (bot *Bot) dialHijack() (net.Conn, error) {
+	return net.Dial("unix", bot.unixSockPath())
 }

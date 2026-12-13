@@ -2,10 +2,13 @@ package kitty
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ftrvxmtrx/fd"
 )
 
 // wrappedConn stands in for anything that isn't a *net.TCPConn,
@@ -266,4 +269,169 @@ func TestHijackedSessionAsksForNick(t *testing.T) {
 	eventually(t, "the nick back", func() bool { return bot.getNick() == "rgbot" })
 	bot.Close()
 	<-done
+}
+
+// A second instance of a bot that's running (same host and nick) panicked
+// when it couldn't listen on the hijack socket, taking its program down
+func TestSecondInstanceKeepsRunning(t *testing.T) {
+	addr, lines := nickServer(t, func(c net.Conn, line string) {
+		if line == "NICK dupbot" {
+			c.Write([]byte(":srv 001 dupbot :Welcome\r\n"))
+		}
+	})
+	var logs logCapture
+	bot := NewBot(addr, "dupbot", func(b *Bot) {
+		b.ThrottleDelay = time.Millisecond
+		b.Logger.SetHandler(logs.handler())
+	})
+	other, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	done := make(chan bool, 1)
+	go func() { done <- bot.Run() }()
+	waitFor(t, lines, "NICK dupbot")
+	eventually(t, "the warning", func() bool {
+		return strings.Contains(logs.all(), "not listening for session hijacks")
+	})
+	eventually(t, "registration", func() bool {
+		bot.mu.Lock()
+		defer bot.mu.Unlock()
+		return bot.nickState.registered
+	})
+	bot.Close()
+	select {
+	case hijacked := <-done:
+		if hijacked {
+			t.Error("Run reported a hijack")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run didn't return after Close")
+	}
+}
+
+// A hijack that failed on our side (no connection, or no state with it)
+// panicked. Now the bot connects anew
+func TestFailedHijackConnectsAnew(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pass bool // pass a connection, then close without the state
+	}{
+		{"no connection", false},
+		{"no state", true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			lines := make(chan string, 64)
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					defer c.Close()
+					go func() {
+						sc := bufio.NewScanner(c)
+						for sc.Scan() {
+							lines <- sc.Text()
+						}
+						if err := sc.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+							lines <- readErrorLine + err.Error()
+						}
+					}()
+				}
+			}()
+			var logs logCapture
+			bot := NewBot(ln.Addr().String(), "hjbot", ReconOpt(), func(b *Bot) {
+				b.ThrottleDelay = time.Millisecond
+				b.Logger.SetHandler(logs.handler())
+			})
+			// The instance we hijack from, failing
+			old, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				con, err := old.AcceptUnix()
+				old.Close()
+				if err != nil {
+					return
+				}
+				defer con.Close()
+				if !tc.pass {
+					return
+				}
+				tcp, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					return
+				}
+				defer tcp.Close()
+				f, err := tcp.(*net.TCPConn).File()
+				if err != nil {
+					return
+				}
+				defer f.Close()
+				fd.Put(con, f)
+			}()
+			done := make(chan struct{})
+			go func() {
+				bot.Run()
+				close(done)
+			}()
+			waitFor(t, lines, "NICK hjbot")
+			if !strings.Contains(logs.all(), "session hijack failed, connecting anew") {
+				t.Error("the failed hijack wasn't logged")
+			}
+			bot.Close()
+			<-done
+		})
+	}
+}
+
+// Handing over to an instance that's gone panicked, now we keep the session
+func TestHandOverFailsKeepsSession(t *testing.T) {
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Close()
+	tc, err := net.Dial("tcp", tl.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tc.Close()
+	ul, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@kittybot-test/" + t.Name(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ul.Close()
+	peer, err := net.Dial("unix", ul.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	con, err := ul.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer con.Close()
+	peer.Close()
+
+	var logs logCapture
+	bot := registeringBot("kb", &logs)
+	unlocked := false
+	if bot.handOver(con, tc.(*net.TCPConn), func() { unlocked = true }) {
+		t.Error("handed over to an instance that's gone")
+	}
+	if unlocked {
+		t.Error("unlocked for an instance that never got the connection")
+	}
+	if !strings.Contains(logs.all(), "session hijack failed, keeping the session") {
+		t.Error("the failed hand over wasn't logged")
+	}
 }
