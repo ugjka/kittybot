@@ -158,6 +158,45 @@ func TestAltNickWhenDelayed(t *testing.T) {
 	}
 }
 
+// A server that cuts long nicks registers us with the cut one. The bot kept
+// the nick it sent, so it didn't know its own JOIN, NICK or CHGHOST
+func TestWelcomeNickCut(t *testing.T) {
+	var logs logCapture
+	bot := registeringBot("kittyhelper", &logs)
+	bot.regainNickInterval = time.Millisecond
+	t.Cleanup(func() { close(bot.sessionDone) })
+	expectSent(t, feedNick(bot, ":srv 001 kittyhelp :Welcome"))
+	if got := bot.getNick(); got != "kittyhelp" {
+		t.Errorf("bot tracks nick %q, want kittyhelp", got)
+	}
+	if got := bot.Prefix().Name; got != "kittyhelp" {
+		t.Errorf("prefix name %q, want kittyhelp", got)
+	}
+	if !getPrefix.Condition(bot, parseMessage(":kittyhelp!~kb@198.51.100.7 JOIN #test")) {
+		t.Error("the bot's own JOIN wasn't recognized")
+	}
+	if !strings.Contains(logs.all(), "registered with another nick than sent") {
+		t.Error("the cut nick wasn't logged")
+	}
+	// It wasn't taken, asking for it would only get it cut again
+	time.Sleep(50 * time.Millisecond)
+	expectSent(t, sent(bot))
+}
+
+// Our long nick taken on a server that cuts nicks: failed attempts to get
+// it back name the cut nick, and were logged as errors every time
+func TestRegainCutNick(t *testing.T) {
+	var logs logCapture
+	bot := registeringBot("kittyhelper", &logs)
+	t.Cleanup(func() { close(bot.sessionDone) }) // stops asking for it back
+	expectSent(t, feedNick(bot, ":srv 433 * kittyhelp :Nickname is already in use"), "NICK kittyhel_")
+	expectSent(t, feedNick(bot, ":srv 001 kittyhel_ :Welcome"))
+	expectSent(t, feedNick(bot, ":srv 433 kittyhel_ kittyhelp :Nickname is already in use"))
+	if strings.Contains(logs.all(), "nick change error") {
+		t.Error("a failed attempt to get the cut nick back was logged as an error")
+	}
+}
+
 // Nick errors in a registered session are left to the error log as before,
 // also in a session taken over from another instance
 func TestNickErrorAfterRegistration(t *testing.T) {

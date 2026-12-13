@@ -50,8 +50,11 @@ func (bot *Bot) handleNickInUse(m *Message) bool {
 	bot.mu.Lock()
 	st := &bot.nickState
 	if st.registered {
+		// A server that cuts long nicks names ours cut to its length
+		reported := m.Param(1)
 		regaining := inUse && st.alt != "" && bot.nick == st.alt &&
-			strings.EqualFold(m.Param(1), bot.Nick)
+			(strings.EqualFold(reported, bot.Nick) ||
+				strings.EqualFold(reported, cutNick(bot.Nick, st.limit)))
 		bot.mu.Unlock()
 		if regaining {
 			bot.Debug("nick still in use", "nick", bot.Nick)
@@ -111,8 +114,17 @@ func altNick(nick string, n, limit int) string {
 	return nick + suffix
 }
 
-// welcome marks the session registered, and if we registered
-// with another nick starts asking for ours back
+// cutNick returns nick cut to limit, if that's known
+func cutNick(nick string, limit int) string {
+	if limit > 0 && len(nick) > limit {
+		return nick[:limit]
+	}
+	return nick
+}
+
+// welcome marks the session registered and takes our nick from it, as the
+// server may have cut the one we sent to its length. If we registered with
+// another nick it starts asking for ours back
 var welcome = Trigger{
 	Condition: func(bot *Bot, m *Message) bool {
 		return m.Command == "001"
@@ -125,13 +137,25 @@ var welcome = Trigger{
 			return
 		}
 		st.registered = true
+		sent := bot.nick
+		nick := m.Param(0)
+		if nick == "" {
+			nick = sent
+		}
+		bot.nick = nick
+		// Only when ours was taken: asking for a nick the server cut
+		// would get it cut again, every time
 		alt := ""
-		if bot.nick != bot.Nick {
-			alt = bot.nick
+		if st.attempts > 0 && !strings.EqualFold(nick, bot.Nick) {
+			alt = nick
 			st.alt = alt
 		}
 		done := bot.sessionDone
 		bot.mu.Unlock()
+		if nick != sent {
+			bot.PrefixChange(nick, "", "")
+			bot.Warn("registered with another nick than sent", "sent", sent, "nick", nick)
+		}
 		if alt != "" {
 			go bot.regainNick(alt, done)
 		}
