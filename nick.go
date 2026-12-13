@@ -107,6 +107,13 @@ func altNick(nick string, n, limit int) string {
 		if cut < 1 {
 			cut = 1
 		}
+		// Shortened it can come out as our nick cut to limit, the one
+		// that's taken: kittybot_helper cut to 9 and kittybot+_ both
+		// are kittybot_. One more character off makes it another
+		if cut > 1 && cut < len(nick) &&
+			strings.EqualFold(nick[:cut]+suffix, cutNick(nick, limit)) {
+			cut--
+		}
 		if cut < len(nick) {
 			nick = nick[:cut]
 		}

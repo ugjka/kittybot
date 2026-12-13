@@ -202,6 +202,15 @@ func TestRegainCutNick(t *testing.T) {
 	}
 }
 
+// On a server that cuts nicks, our first other nick used to be the taken
+// one again when the cut fell on an underscore: kittybot_helper cut to 9
+// and kittybot+_ both are kittybot_
+func TestAltNickNotTheTakenOne(t *testing.T) {
+	var logs logCapture
+	bot := registeringBot("kittybot_helper", &logs)
+	expectSent(t, feedNick(bot, ":srv 433 * kittybot_ :Nickname is already in use"), "NICK kittybo_")
+}
+
 // Nick errors in a registered session are left to the error log as before,
 // also in a session taken over from another instance
 func TestNickErrorAfterRegistration(t *testing.T) {
@@ -337,6 +346,12 @@ func TestAltNickNames(t *testing.T) {
 		{"kitty", 2, 5, "kit_2"},
 		{"kitty", 10, 5, "ki_10"},
 		{"kb", 10, 3, "k_10"},
+		// shortened, these came out as the taken nick cut to the limit
+		{"kittybot_helper", 1, 9, "kittybo_"},
+		{"bot_2_backup", 2, 5, "bo_2"},
+		{"KittyBot_helper", 1, 9, "KittyBo_"},
+		// the limit isn't known yet, the nick isn't shortened
+		{"kittybot_helper", 1, 0, "kittybot_helper_"},
 	} {
 		if got := altNick(tc.nick, tc.n, tc.limit); got != tc.want {
 			t.Errorf("altNick(%q, %d, %d) = %q, want %q", tc.nick, tc.n, tc.limit, got, tc.want)
