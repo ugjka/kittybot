@@ -3,10 +3,13 @@ package kitty
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"strings"
@@ -42,6 +45,11 @@ type Bot struct {
 	closing bool
 	// Stops the connection attempt in progress, guarded by mu
 	cancelDial context.CancelFunc
+	// Set while the incoming reader stops for a handover, guarded by mu
+	pause *readerPause
+	// The start of a line the instance we took the session over from
+	// read but didn't handle, the rest follows on con. Guarded by mu
+	unread []byte
 	// Log15 loggger
 	log.Logger
 	// New ones for every session, so a join trigger or a Close() still
@@ -336,17 +344,48 @@ var stripReg = regexp.MustCompile(
 // Incoming message gathering routine
 func (bot *Bot) handleIncomingMessages() {
 	defer bot.wg.Done()
-	// Disconnect if we have seen absolutely nothing for defined amount of time
-	// (the keepalive PING gets a PONG back, if the connection is alive)
-	setDeadline := func() {
-		if bot.PingTimeout > 0 {
-			bot.con.SetDeadline(time.Now().Add(bot.PingTimeout))
-		}
+	bot.mu.Lock()
+	con, done := bot.con, bot.sessionDone
+	var r io.Reader = con
+	if len(bot.unread) > 0 {
+		r = io.MultiReader(bytes.NewReader(bot.unread), con)
+		bot.unread = nil
 	}
-	setDeadline()
-	scan := bufio.NewScanner(bot.con)
+	bot.mu.Unlock()
+	for {
+		partial, err := bot.readLines(r)
+		bot.mu.Lock()
+		p := bot.pause
+		bot.mu.Unlock()
+		if p == nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+			if len(partial) > 0 {
+				bot.Debug("dropped a line the server didn't finish", "raw", string(partial))
+			}
+			bot.close("incoming", err)
+			return
+		}
+		// Stopped for a handover, what we have of a line goes with it
+		p.stopped <- partial
+		select {
+		case <-p.resume:
+		case <-done:
+			return
+		}
+		// The session is still ours, read on where we stopped
+		con.SetReadDeadline(time.Time{})
+		r = io.MultiReader(bytes.NewReader(partial), con)
+	}
+}
+
+// readLines handles the lines read from r until reading fails. It returns
+// the error, and the start of a line the server didn't finish: it's never
+// handled, cut short it can read as something else
+func (bot *Bot) readLines(r io.Reader) (partial []byte, err error) {
+	bot.setDeadline()
+	scan := bufio.NewScanner(r)
+	scan.Split(scanFullLines(&partial))
 	for scan.Scan() {
-		setDeadline()
+		bot.setDeadline()
 		raw := scan.Text()
 		if bot.StripColors {
 			raw = stripReg.ReplaceAllString(raw, "")
@@ -366,7 +405,73 @@ func (bot *Bot) handleIncomingMessages() {
 			}
 		}()
 	}
-	bot.close("incoming", scan.Err())
+	return partial, scan.Err()
+}
+
+// scanFullLines is bufio.ScanLines without a last line that has no line
+// ending, which it puts in partial
+func scanFullLines(partial *[]byte) bufio.SplitFunc {
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		if bytes.IndexByte(data, '\n') >= 0 {
+			return bufio.ScanLines(data, atEOF)
+		}
+		if atEOF && len(data) > 0 {
+			*partial = append([]byte(nil), data...)
+		}
+		return 0, nil, nil
+	}
+}
+
+// setDeadline disconnects if we have seen absolutely nothing for PingTimeout
+// (the keepalive PING gets a PONG back, if the connection is alive). Not
+// while the reader stops for a handover, that needs the deadline it set
+func (bot *Bot) setDeadline() {
+	if bot.PingTimeout <= 0 {
+		return
+	}
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	if bot.pause == nil {
+		bot.con.SetDeadline(time.Now().Add(bot.PingTimeout))
+	}
+}
+
+// readerPause stops the incoming reader for a handover
+type readerPause struct {
+	// the reader sends the start of an unfinished line on it once it stopped
+	stopped chan []byte
+	// closed when the session stays ours, the reader carries on
+	resume chan struct{}
+}
+
+// pauseIncoming stops the incoming reader for a handover: whatever the
+// server sends from here on is for the other instance, and so is the start
+// of a line we got only part of, partial. resume lets the reader carry on
+// if the session stays ours. ok is false if the session ended meanwhile
+func (bot *Bot) pauseIncoming() (partial []byte, resume func(), ok bool) {
+	p := &readerPause{stopped: make(chan []byte, 1), resume: make(chan struct{})}
+	bot.mu.Lock()
+	if bot.closing || bot.con == nil {
+		bot.mu.Unlock()
+		return nil, nil, false
+	}
+	bot.pause = p
+	done := bot.sessionDone
+	// A read waiting for data returns at once, and under mu
+	// setDeadline can't put the deadline back
+	bot.con.SetReadDeadline(time.Now())
+	bot.mu.Unlock()
+	select {
+	case partial = <-p.stopped:
+	case <-done:
+		return nil, nil, false
+	}
+	return partial, func() {
+		bot.mu.Lock()
+		bot.pause = nil
+		bot.mu.Unlock()
+		close(p.resume)
+	}, true
 }
 
 // Handles message speed throtling,
@@ -608,6 +713,8 @@ func (bot *Bot) reset() {
 	bot.unixlist = nil
 	bot.con = nil
 	bot.cancelDial = nil
+	bot.pause = nil
+	bot.unread = nil
 	// Run sets up a new one if replies are limited
 	bot.limiter = nil
 	// A new connection registers as Nick, so forget the last

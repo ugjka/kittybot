@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -397,43 +399,175 @@ func TestFailedHijackConnectsAnew(t *testing.T) {
 
 // Handing over to an instance that's gone panicked, now we keep the session
 func TestHandOverFailsKeepsSession(t *testing.T) {
-	tl, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tl.Close()
-	tc, err := net.Dial("tcp", tl.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tc.Close()
-	ul, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@kittybot-test/" + t.Name(), Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ul.Close()
-	peer, err := net.Dial("unix", ul.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	con, err := ul.AcceptUnix()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer con.Close()
-	peer.Close()
+	// With PingTimeout 0 the deadline that stopped the reader must
+	// go, with a PingTimeout it must be the usual one again. Passing
+	// the fd also put the connection in blocking mode, where neither
+	// PingTimeout nor Close() could stop a read
+	for _, pingTimeout := range []time.Duration{0, time.Second} {
+		pingTimeout := pingTimeout
+		t.Run(fmt.Sprint("PingTimeout ", pingTimeout), func(t *testing.T) {
+			tl, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tl.Close()
+			tc, err := net.Dial("tcp", tl.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tc.Close()
+			srv, err := tl.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close()
+			ul, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@kittybot-test/" + t.Name(), Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ul.Close()
+			peer, err := net.Dial("unix", ul.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			con, err := ul.AcceptUnix()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer con.Close()
+			peer.Close()
 
-	var logs logCapture
-	bot := registeringBot("kb", &logs)
-	unlocked := false
-	if bot.handOver(con, tc.(*net.TCPConn), func() { unlocked = true }) {
-		t.Error("handed over to an instance that's gone")
+			var logs logCapture
+			bot := NewBot("irc.example.org:6667", "kb", func(b *Bot) {
+				b.PingTimeout = pingTimeout
+				b.Logger.SetHandler(logs.handler())
+			})
+			got := make(chan string, 16)
+			bot.AddTrigger(Trigger{
+				Condition: func(b *Bot, m *Message) bool { return m.Command == "PRIVMSG" },
+				Action:    func(b *Bot, m *Message) { got <- m.Content },
+			})
+			if !bot.setCon(tc) {
+				t.Fatal("setCon failed")
+			}
+			bot.wg.Add(1)
+			go bot.handleIncomingMessages()
+			defer bot.wg.Wait()
+			defer bot.Close()
+
+			// Half a line before the hand over, the rest after it
+			srv.Write([]byte(":alice!a@h PRIVMSG #c :hello "))
+			time.Sleep(100 * time.Millisecond)
+			unlocked := false
+			if bot.handOver(con, tc.(*net.TCPConn), func() { unlocked = true }) {
+				t.Error("handed over to an instance that's gone")
+			}
+			if unlocked {
+				t.Error("unlocked for an instance that never got the connection")
+			}
+			if !strings.Contains(logs.all(), "session hijack failed, keeping the session") {
+				t.Error("the failed hand over wasn't logged")
+			}
+			srv.Write([]byte("there\r\n"))
+			select {
+			case c := <-got:
+				if c != "hello there" {
+					t.Errorf("after the failed hand over the bot read %q, want %q", c, "hello there")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the bot stopped reading after the failed hand over")
+			}
+			if pingTimeout > 0 {
+				select {
+				case <-bot.sessionDone:
+				case <-time.After(5 * time.Second):
+					t.Error("PingTimeout didn't end the silent session after the failed hand over")
+				}
+			}
+		})
 	}
-	if unlocked {
-		t.Error("unlocked for an instance that never got the connection")
+}
+
+// The instance handing over used to read on until it closed its copy of
+// the connection. It handled a line it had only part of, and the other
+// instance took the rest for a line of its own
+func TestHandoverHalfLine(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(logs.all(), "session hijack failed, keeping the session") {
-		t.Error("the failed hand over wasn't logged")
+	defer ln.Close()
+	srvc := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		srvc <- c
+		io.Copy(io.Discard, c)
+	}()
+	fast := func(b *Bot) { b.ThrottleDelay = time.Millisecond }
+	collect := func(b *Bot) <-chan string {
+		got := make(chan string, 16)
+		b.AddTrigger(Trigger{
+			Condition: func(b *Bot, m *Message) bool { return m.Command != "" },
+			Action:    func(b *Bot, m *Message) { got <- m.Raw },
+		})
+		return got
+	}
+
+	old := NewBot(ln.Addr().String(), "halfbot", fast)
+	oldGot := collect(old)
+	oldDone := make(chan bool, 1)
+	go func() { oldDone <- old.Run() }()
+	var srv net.Conn
+	select {
+	case srv = <-srvc:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bot never connected")
+	}
+	defer srv.Close()
+	eventually(t, "the hijack socket", func() bool {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		return old.unixlist != nil
+	})
+	srv.Write([]byte(":alice!a@h PRIVMSG #c :hello there "))
+	time.Sleep(200 * time.Millisecond)
+
+	bot := NewBot(ln.Addr().String(), "halfbot", fast, ReconOpt())
+	got := collect(bot)
+	done := make(chan struct{})
+	go func() {
+		bot.Run()
+		close(done)
+	}()
+	defer func() {
+		bot.Close()
+		<-done
+	}()
+	select {
+	case hijacked := <-oldDone:
+		if !hijacked {
+			t.Fatal("old instance stopped without being hijacked")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session was never hijacked")
+	}
+	srv.Write([]byte("QUIT :bye\r\n"))
+	want := ":alice!a@h PRIVMSG #c :hello there QUIT :bye"
+	select {
+	case l := <-got:
+		if l != want {
+			t.Errorf("new instance got %q, want %q", l, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("new instance got nothing")
+	}
+	select {
+	case l := <-oldGot:
+		t.Errorf("old instance handled %q, a line it had only part of", l)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

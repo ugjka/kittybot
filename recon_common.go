@@ -5,6 +5,7 @@ package kitty
 import (
 	"errors"
 	"net"
+	"syscall"
 
 	"github.com/ftrvxmtrx/fd"
 )
@@ -66,20 +67,42 @@ func (bot *Bot) handOver(con *net.UnixConn, tcpCon *net.TCPConn, unlock func()) 
 	// A duplicate of the connection's fd, keeping it would keep
 	// the connection open after the new instance closes it
 	defer fi.Close()
+	// Stop reading, what the server sends from here on is for the other
+	// instance. So is the start of a line we have, the rest is on its way
+	unread, resume, ok := bot.pauseIncoming()
+	if !ok {
+		// The session is over
+		return false
+	}
 	err = fd.Put(con, fi)
+	setNonblock(tcpCon)
 	if err != nil {
+		resume()
 		bot.Error("session hijack failed, keeping the session", "err", err)
 		return false
 	}
 	unlock()
-	// Send own prefix, CAPs and nick state
-	err = bot.writeHandover(con)
+	// Send own prefix, CAPs, nick state and the unread bytes
+	err = bot.writeHandover(con, unread)
 	if err != nil {
 		// The other instance has the connection but not our state,
 		// it drops the connection and connects anew
 		bot.Error("couldn't send the session's state to the hijacking instance", "err", err)
 	}
 	return true
+}
+
+// setNonblock puts con back in non-blocking mode. fd.Put took the fd of
+// its duplicate with Fd(), which puts it in blocking mode, and the two
+// share it: a read would block where deadlines and Close() can't stop it
+func setNonblock(con *net.TCPConn) {
+	rc, err := con.SyscallConn()
+	if err != nil {
+		return
+	}
+	rc.Control(func(fd uintptr) {
+		syscall.SetNonblock(int(fd), true)
+	})
 }
 
 // Attempt to hijack session previously running bot
@@ -107,8 +130,9 @@ func (bot *Bot) hijackSession() bool {
 		return false
 	}
 
-	// Read the reminder which should be our prefix, CAPs and nick state
-	prefix, caps, nh, err := readHandover(con)
+	// Read the reminder which should be our prefix, CAPs, nick state
+	// and the start of a line, if the other instance got only part of one
+	prefix, caps, nh, unread, err := readHandover(con)
 	if err != nil {
 		// Without the state we can't carry on with the session
 		netcon.Close()
@@ -119,6 +143,9 @@ func (bot *Bot) hijackSession() bool {
 		return false
 	}
 	bot.restoreSession(prefix, caps, nh)
+	bot.mu.Lock()
+	bot.unread = unread
+	bot.mu.Unlock()
 	bot.reconnecting = true
 	return true
 }
