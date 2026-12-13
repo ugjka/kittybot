@@ -3,6 +3,7 @@ package kitty
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -39,6 +40,8 @@ type Bot struct {
 	// Set when the current session starts closing.
 	// con, outgoing, sessionDone, unixlist, closing and handlers are guarded by mu
 	closing bool
+	// Stops the connection attempt in progress, guarded by mu
+	cancelDial context.CancelFunc
 	// Log15 loggger
 	log.Logger
 	// New ones for every session, so a join trigger or a Close() still
@@ -73,9 +76,11 @@ type Bot struct {
 	// fire for a hijacked session, its channels are joined already.
 	// Use JoinedChan to get it while Run may be running
 	Joined chan struct{}
-	// An optional function that connects to an IRC server over plaintext:
+	// An optional function that connects to an IRC server over plaintext.
+	// Unlike the default one, PingTimeout and Close() don't stop it
 	Dial func(network, addr string) (net.Conn, error)
-	// An optional function that connects to an IRC server over a secured connection:
+	// An optional function that connects to an IRC server over a secured connection.
+	// Unlike the default one, PingTimeout and Close() don't stop it
 	DialTLS func(network, addr string, tlsConf *tls.Config) (*tls.Conn, error)
 	// This bots nick
 	Nick string
@@ -99,7 +104,8 @@ type Bot struct {
 	// default: 5 messages per 10 seconds
 	ReplyMessageLimit int
 	ReplyInterval     time.Duration
-	// Maximum time between incoming data, 0 or less for no limit
+	// Maximum time between incoming data, 0 or less for no limit.
+	// It also limits connecting, the TLS handshake included
 	PingTimeout time.Duration
 
 	TLSConfig tls.Config
@@ -240,35 +246,57 @@ func (bot *Bot) getNick() string {
 	return bot.nick
 }
 
+// errClosedWhileConnecting is when Close() was called before we connected
+var errClosedWhileConnecting = errors.New("bot closed while connecting")
+
 func (bot *Bot) connect(host string) error {
 	bot.Debug("connecting")
-	dial := bot.Dial
-	if dial == nil {
-		dial = net.Dial
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bot.mu.Lock()
+	if bot.closing {
+		bot.mu.Unlock()
+		return errClosedWhileConnecting
 	}
-	dialTLS := bot.DialTLS
-	if dialTLS == nil {
-		dialTLS = tls.Dial
-	}
+	bot.cancelDial = cancel
+	bot.mu.Unlock()
 
-	var con net.Conn
-	var err error
-	if bot.SSL {
-		var tlsCon *tls.Conn
-		tlsCon, err = dialTLS("tcp", host, &bot.TLSConfig)
-		if err == nil {
-			con = tlsCon
-		}
-	} else {
-		con, err = dial("tcp", host)
-	}
+	con, err := bot.dial(ctx, host)
 	if err != nil {
+		if ctx.Err() != nil {
+			return errClosedWhileConnecting
+		}
 		return err
 	}
 	if !bot.setCon(con) {
-		return errors.New("bot closed while connecting")
+		return errClosedWhileConnecting
 	}
 	return nil
+}
+
+// dial connects with Dial or DialTLS if set. Otherwise connecting, the TLS
+// handshake included, times out after PingTimeout and stops when ctx is
+// cancelled: tls.Dial waits forever for a handshake the server never answers
+func (bot *Bot) dial(ctx context.Context, host string) (net.Conn, error) {
+	switch {
+	case bot.SSL && bot.DialTLS != nil:
+		con, err := bot.DialTLS("tcp", host, &bot.TLSConfig)
+		if err != nil {
+			return nil, err
+		}
+		return con, nil
+	case !bot.SSL && bot.Dial != nil:
+		return bot.Dial("tcp", host)
+	}
+	dialer := &net.Dialer{}
+	if bot.PingTimeout > 0 {
+		dialer.Timeout = bot.PingTimeout
+	}
+	if bot.SSL {
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: &bot.TLSConfig}
+		return tlsDialer.DialContext(ctx, "tcp", host)
+	}
+	return dialer.DialContext(ctx, "tcp", host)
 }
 
 // setCon installs the session's connection with a fresh outgoing queue,
@@ -490,9 +518,13 @@ func (bot *Bot) close(fault string, err error) {
 			bot.Error(fault, "error", err)
 		}
 		// Whatever isn't set up yet gets closed by
-		// setCon/setUnixListener when they see closing
+		// connect/setCon/setUnixListener when they see closing
 		bot.mu.Lock()
 		bot.closing = true
+		if bot.cancelDial != nil {
+			// Stops a connection attempt, does nothing once connected
+			bot.cancelDial()
+		}
 		list, con := bot.unixlist, bot.con
 		if con != nil {
 			// The session was up, end its queue: stops the outgoing
@@ -575,6 +607,7 @@ func (bot *Bot) reset() {
 	// they are closed already
 	bot.unixlist = nil
 	bot.con = nil
+	bot.cancelDial = nil
 	// Run sets up a new one if replies are limited
 	bot.limiter = nil
 	// A new connection registers as Nick, so forget the last
