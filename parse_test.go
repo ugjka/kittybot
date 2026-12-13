@@ -7,8 +7,15 @@ import (
 )
 
 var malformedLines = []string{
-	"", " ", "x", ":srv.example", "@tagonly", "@a=b :srv", "@a ", "@a  ", "@a=b ", "@a :srv ", "@;; x",
+	"", " ", ":srv.example", "@tagonly", "@a=b :srv", "@a ", "@a  ", "@a=b ", "@a :srv ",
+	// since ircmsg v0.0.5 the command must be letters or three digits
+	"PRIV1MSG #chan :hi", "PRIV-MSG #chan :hi", ":srv.example 0001 kittybot :hi", ":srv.example 01 kittybot :hi",
 }
+
+// Lines ircmsg v0.0.4 rejected and v0.0.5 parses: a one-letter command
+// is one, and tags with an empty key are skipped (IRCv3 forbids
+// rejecting a message for an invalid tag key)
+var shortLines = []string{"x", "@;; x"}
 
 func TestParseMessageMalformed(t *testing.T) {
 	for _, raw := range malformedLines {
@@ -18,10 +25,23 @@ func TestParseMessageMalformed(t *testing.T) {
 	}
 }
 
+func TestParseMessageShort(t *testing.T) {
+	for _, raw := range shortLines {
+		m := parseMessage(raw)
+		if m == nil {
+			t.Errorf("parseMessage(%q) = nil, want command X", raw)
+			continue
+		}
+		if m.Command != "X" || len(m.Params) != 0 || len(m.Tags) != 0 || m.From != "" || m.To != "" || m.Content != "" {
+			t.Errorf("parseMessage(%q) = %+v %+v, want command X and nothing else", raw, m, m.Message)
+		}
+	}
+}
+
 // ircmsg v0.0.3 panicked on some of these, which parseMessage only hid with
 // recover. Call it directly so a downgrade shows up here
 func TestIrcmsgParseDoesNotPanic(t *testing.T) {
-	for _, raw := range malformedLines {
+	for _, raw := range append(append([]string{}, malformedLines...), shortLines...) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {

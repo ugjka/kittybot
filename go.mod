@@ -4,7 +4,7 @@ go 1.18
 
 require (
 	github.com/ftrvxmtrx/fd v0.0.0-20150925145434-c6d800382fff
-	github.com/ugjka/ircmsg v0.0.4
+	github.com/ugjka/ircmsg v0.0.5
 	gopkg.in/inconshreveable/log15.v2 v2.16.0
 )
 
