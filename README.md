@@ -97,6 +97,7 @@ this stops there. In the one that took over HijackAfterFunc runs, if you need to
 restore some state.
 
 **This does not work with SSL connections, because we can't hand over an SSL connection's state.**
+With SSL, ReconOpt is ignored: the bot logs a warning and connects as usual.
 
 ## Security
 

@@ -58,7 +58,7 @@ type Bot struct {
 	SASL          bool
 	SASLNick      string
 	SASLPassword  string
-	HijackSession bool
+	HijackSession bool // see ReconOpt, ignored with SSL
 	// Set it if long messages get truncated
 	// on the receiving end
 	MsgSafetyBuffer bool
@@ -392,11 +392,12 @@ func (bot *Bot) Run() (hijacked bool) {
 	bot.reset()
 	// Attempt reconnection
 	var hijack bool
-	if bot.HijackSession {
-		if bot.SSL {
-			bot.Crit("can't hijack an ssl connection")
-			return
-		}
+	// An ssl connection can't be handed over, so there's none to hijack
+	// and we offer none. Connect as usual: returning here (false, so
+	// "reconnect") kept a reconnect loop from ever connecting
+	if bot.HijackSession && bot.SSL {
+		bot.Warn("session hijacking doesn't work with ssl, connecting without it")
+	} else if bot.HijackSession {
 		hijack = bot.hijackSession()
 		bot.Debug("hijack", "did we?", hijack)
 	}
@@ -543,7 +544,8 @@ func (bot *Bot) PrefixChange(name, user, host string) {
 	bot.prefixMu.Unlock()
 }
 
-// ReconOpt enables session hijacking
+// ReconOpt enables session hijacking. With SSL it's ignored and
+// the bot connects as usual
 func ReconOpt() func(*Bot) {
 	return func(bot *Bot) {
 		bot.HijackSession = true

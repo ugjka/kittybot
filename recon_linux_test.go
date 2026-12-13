@@ -2,6 +2,7 @@ package kitty
 
 import (
 	"bufio"
+	"crypto/tls"
 	"errors"
 	"net"
 	"strings"
@@ -433,5 +434,54 @@ func TestHandOverFailsKeepsSession(t *testing.T) {
 	}
 	if !strings.Contains(logs.all(), "session hijack failed, keeping the session") {
 		t.Error("the failed hand over wasn't logged")
+	}
+}
+
+// With SSL, ReconOpt made Run return false at once without connecting, so a
+// reconnect loop never connected. Now it connects as usual, and doesn't
+// take over a session it couldn't carry on over ssl
+func TestSSLWithReconOptConnects(t *testing.T) {
+	var logs logCapture
+	dialed := make(chan string, 1)
+	bot := NewBot("irc.example.org:6697", "sslbot", ReconOpt(), func(b *Bot) {
+		b.SSL = true
+		b.Logger.SetHandler(logs.handler())
+		b.DialTLS = func(network, addr string, _ *tls.Config) (*tls.Conn, error) {
+			dialed <- addr
+			return nil, errors.New("no tls server in this test")
+		}
+	})
+	// A running instance of this bot, without ssl
+	other, err := net.ListenUnix("unix", &net.UnixAddr{Name: bot.unixAbstractAddr(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if c, err := other.AcceptUnix(); err == nil {
+			accepted <- struct{}{}
+			c.Close()
+		}
+	}()
+
+	if bot.Run() {
+		t.Error("Run reported a hijack")
+	}
+	select {
+	case addr := <-dialed:
+		if addr != "irc.example.org:6697" {
+			t.Errorf("dialed %q", addr)
+		}
+	default:
+		t.Error("Run returned without connecting")
+	}
+	select {
+	case <-accepted:
+		t.Error("tried to take over the session of an instance without ssl")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !strings.Contains(logs.all(), "session hijacking doesn't work with ssl, connecting without it") {
+		t.Error("ignoring ReconOpt wasn't logged")
 	}
 }
