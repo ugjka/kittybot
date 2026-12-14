@@ -160,8 +160,8 @@ They are raw IRC lines, like Send takes, not client commands: NICKSERV is what
 `/nickserv` sends in most clients. If the server doesn't know it, message
 NickServ instead: `PRIVMSG NickServ :IDENTIFY kittybot somepassword`.
 
-The JOINs follow right after them, the bot doesn't wait for services to log it
-in. A session taken over with ReconOpt doesn't send them again.
+The bot pauses for a second after each one, so services have time to log it in
+before it joins. A session taken over with ReconOpt doesn't send them again.
 
 ## Debugging
 

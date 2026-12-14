@@ -3,6 +3,7 @@ package kitty
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ugjka/ircmsg"
 )
@@ -28,12 +29,15 @@ var joinChannels = Trigger{
 	},
 	Action: func(bot *Bot, m *Message) {
 		bot.mu.Lock()
-		once := bot.joinOnce
+		once, done := bot.joinOnce, bot.sessionDone
 		bot.mu.Unlock()
 		once.Do(func() {
-			// Ahead of the JOINs in the queue, so a login is on
-			// its way before we join a channel that needs it
-			bot.sendConnectCommands()
+			// Before the JOINs, so a login is through
+			// before we join a channel that needs it
+			if !bot.sendConnectCommands(done) {
+				// The session ended, there's nothing to join
+				return
+			}
 			for _, channel := range bot.Channels {
 				splitchan := strings.SplitN(channel, ":", 2)
 				bot.Info("joining", "splitchan", splitchan)
@@ -57,18 +61,28 @@ var joinChannels = Trigger{
 	},
 }
 
-// sendConnectCommands sends the session's connect commands
-func (bot *Bot) sendConnectCommands() {
+// sendConnectCommands sends the session's connect commands, pausing after
+// each one. It returns false if the session ended meanwhile, done closed:
+// what's left of them, or a JOIN, would go to the next session
+func (bot *Bot) sendConnectCommands(done <-chan struct{}) bool {
 	bot.mu.Lock()
-	cmds := bot.connectCommands
+	cmds, pause := bot.connectCommands, bot.connectCommandPause
 	bot.mu.Unlock()
 	if len(cmds) == 0 {
-		return
+		return true
 	}
 	bot.Info("sending connect commands", "count", len(cmds))
 	for _, c := range cmds {
 		bot.Send(c)
+		t := time.NewTimer(pause)
+		select {
+		case <-t.C:
+		case <-done:
+			t.Stop()
+			return false
+		}
 	}
+	return true
 }
 
 // Get bot's prefix by catching its own join

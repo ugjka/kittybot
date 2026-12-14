@@ -72,10 +72,11 @@ type Bot struct {
 	SASLPassword  string
 	HijackSession bool // see ReconOpt, ignored with SSL
 	// Commands sent on every connection once the server has welcomed the
-	// bot, in order and before it joins Channels. They are raw IRC lines,
-	// like Send takes. To log in where there's no SASL, for example:
-	// "NICKSERV IDENTIFY account password", what /nickserv sends in most
-	// clients, or "PRIVMSG NickServ :IDENTIFY account password".
+	// bot, in order and before it joins Channels, with a pause of a second
+	// after each, so services have time to log the bot in. They are raw
+	// IRC lines, like Send takes. To log in where there's no SASL, for
+	// example: "NICKSERV IDENTIFY account password", what /nickserv sends
+	// in most clients, or "PRIVMSG NickServ :IDENTIFY account password".
 	// A session taken over with ReconOpt doesn't send them, the instance
 	// it's taken from did. Read when Run starts
 	ConnectCommands []string
@@ -109,6 +110,8 @@ type Bot struct {
 	regainNickInterval time.Duration
 	// How long the instance we take the session over from has to hand it over
 	hijackTimeout time.Duration
+	// How long to pause after each connect command
+	connectCommandPause time.Duration
 	// This bots realname
 	Realname string
 	// Duration to wait between sending of messages to avoid being
@@ -143,6 +146,10 @@ type Bot struct {
 // from has to hand it over. It takes milliseconds, unless that instance is
 // frozen: stopped with Ctrl-Z, at a breakpoint, in a paused container
 const defaultHijackTimeout = 10 * time.Second
+
+// defaultConnectCommandPause is the pause after each connect command, so
+// services have time to log us in before the next one or the JOINs
+const defaultConnectCommandPause = time.Second
 
 // Default reply limits: 5 messages per 10 seconds
 const (
@@ -214,6 +221,7 @@ func NewBot(host, nick string, options ...func(*Bot)) *Bot {
 	}
 	bot.regainNickInterval = defaultRegainNickInterval
 	bot.hijackTimeout = defaultHijackTimeout
+	bot.connectCommandPause = defaultConnectCommandPause
 	// Options may have changed Nick
 	bot.nick = bot.Nick
 	bot.prefix = defaultPrefix(bot.Nick)

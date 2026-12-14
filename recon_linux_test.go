@@ -140,6 +140,7 @@ func TestHijackedSession(t *testing.T) {
 	}
 
 	old := NewBot(ln.Addr().String(), "nickbot", fast)
+	old.connectCommandPause = time.Millisecond
 	oldDone := make(chan bool, 1)
 	go func() { oldDone <- old.Run() }()
 	waitLine("NICK nickbot")
