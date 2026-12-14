@@ -93,7 +93,8 @@ func TestHijackSocketUsesOptionNick(t *testing.T) {
 // The bot taking over a session used to carry on with its configured
 // nick, so it missed renames of the nick it really has.
 // Its channels are joined already, but a MOTD line joined them again
-// and fired Joined. A panic in HijackAfterFunc crashed the program
+// and fired Joined. It mustn't send the connect commands again either.
+// A panic in HijackAfterFunc crashed the program
 func TestHijackedSession(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -132,7 +133,11 @@ func TestHijackedSession(t *testing.T) {
 			}
 		}
 	}
-	fast := func(b *Bot) { b.ThrottleDelay = time.Millisecond }
+	const login = "PRIVMSG NickServ :IDENTIFY nickbot hunter2"
+	fast := func(b *Bot) {
+		b.ThrottleDelay = time.Millisecond
+		b.ConnectCommands = []string{login}
+	}
 
 	old := NewBot(ln.Addr().String(), "nickbot", fast)
 	oldDone := make(chan bool, 1)
@@ -141,6 +146,7 @@ func TestHijackedSession(t *testing.T) {
 	c := <-srv
 	defer c.Close()
 	c.Write([]byte(":srv 001 nickbot :Welcome\r\n:nickbot!~nb@203.0.113.5 JOIN #test\r\n"))
+	waitLine(login)
 	waitLine("JOIN #test")
 	old.SetNick("nickbot2")
 	waitLine("NICK nickbot2")
@@ -184,6 +190,9 @@ func TestHijackedSession(t *testing.T) {
 		case l := <-lines:
 			if strings.HasPrefix(l, "JOIN") {
 				t.Errorf("hijacked session joined again: %q", l)
+			}
+			if l == login {
+				t.Errorf("hijacked session sent the connect commands again: %q", l)
 			}
 		case <-quiet:
 			waiting = false

@@ -20,6 +20,8 @@ var pingPong = Trigger{
 	},
 }
 
+// joinChannels sends the connect commands and joins the channels,
+// once per session, when the server has welcomed us
 var joinChannels = Trigger{
 	Condition: func(bot *Bot, m *Message) bool {
 		return m.Command == "001" || m.Command == "372"
@@ -29,6 +31,9 @@ var joinChannels = Trigger{
 		once := bot.joinOnce
 		bot.mu.Unlock()
 		once.Do(func() {
+			// Ahead of the JOINs in the queue, so a login is on
+			// its way before we join a channel that needs it
+			bot.sendConnectCommands()
 			for _, channel := range bot.Channels {
 				splitchan := strings.SplitN(channel, ":", 2)
 				bot.Info("joining", "splitchan", splitchan)
@@ -50,6 +55,20 @@ var joinChannels = Trigger{
 			bot.mu.Unlock()
 		})
 	},
+}
+
+// sendConnectCommands sends the session's connect commands
+func (bot *Bot) sendConnectCommands() {
+	bot.mu.Lock()
+	cmds := bot.connectCommands
+	bot.mu.Unlock()
+	if len(cmds) == 0 {
+		return
+	}
+	bot.Info("sending connect commands", "count", len(cmds))
+	for _, c := range cmds {
+		bot.Send(c)
+	}
 }
 
 // Get bot's prefix by catching its own join

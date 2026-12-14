@@ -141,6 +141,28 @@ For servers that require a password in the initial registration (PASS), set
 the Password field of the Bot struct in an option or before calling Run.
 With SASLNick/SASLPassword set, Password is sent as PASS as well.
 
+## Connect Commands
+
+To send some commands every time the bot connects, set ConnectCommands. They go
+out in order once the server has welcomed the bot, before it joins its channels.
+For example, to log in to NickServ on a network without SASL:
+
+```go
+loginOption := func(bot *kitty.Bot) {
+    bot.ConnectCommands = []string{"NICKSERV IDENTIFY kittybot somepassword"}
+}
+
+bot := kitty.NewBot("irc.example.org:6697", "kittybot", sslOption, loginOption)
+bot.Run() // Blocks until disconnect
+```
+
+They are raw IRC lines, like Send takes, not client commands: NICKSERV is what
+`/nickserv` sends in most clients. If the server doesn't know it, message
+NickServ instead: `PRIVMSG NickServ :IDENTIFY kittybot somepassword`.
+
+The JOINs follow right after them, the bot doesn't wait for services to log it
+in. A session taken over with ReconOpt doesn't send them again.
+
 ## Debugging
 
 KittyBot uses github.com/inconshreveable/log15 for logging.

@@ -71,6 +71,14 @@ type Bot struct {
 	SASLNick      string
 	SASLPassword  string
 	HijackSession bool // see ReconOpt, ignored with SSL
+	// Commands sent on every connection once the server has welcomed the
+	// bot, in order and before it joins Channels. They are raw IRC lines,
+	// like Send takes. To log in where there's no SASL, for example:
+	// "NICKSERV IDENTIFY account password", what /nickserv sends in most
+	// clients, or "PRIVMSG NickServ :IDENTIFY account password".
+	// A session taken over with ReconOpt doesn't send them, the instance
+	// it's taken from did. Read when Run starts
+	ConnectCommands []string
 	// Set it if long messages get truncated
 	// on the receiving end
 	MsgSafetyBuffer bool
@@ -126,6 +134,9 @@ type Bot struct {
 	// The current session's reply limiter, nil if replies
 	// aren't limited, guarded by mu
 	limiter *rateLimiter
+	// The current session's connect commands, ConnectCommands
+	// as Run found them, guarded by mu
+	connectCommands []string
 }
 
 // defaultHijackTimeout is how long the instance we take the session over
@@ -734,6 +745,9 @@ func (bot *Bot) reset() {
 	bot.unread = nil
 	// Run sets up a new one if replies are limited
 	bot.limiter = nil
+	// A copy, so changing ConnectCommands while the bot runs
+	// doesn't race sending them
+	bot.connectCommands = append([]string(nil), bot.ConnectCommands...)
 	// A new connection registers as Nick, so forget the last
 	// session's nick and prefix (a hijack restores them)
 	bot.nick = bot.Nick
